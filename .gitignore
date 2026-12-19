@@ -1,0 +1,56 @@
+# Private development records
+/LOGBOOK.md
+/logs/
+*.log
+
+# Local settings, credentials and private keys
+.env
+.env.*
+!/.env.example
+.flaskenv
+secrets/
+secrets.h
+secrets.*
+credentials.*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Python environments, caches and build output
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
+
+# Flask local state and SQLite databases, journals and WAL files
+/backend/instance/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+
+# PlatformIO output and local firmware settings
+.pio/
+.pioenvs/
+.piolibdeps/
+platformio.local.ini
+*.elf
+*.hex
+
+# Downloaded weights and exported inference models
+weights/
+*.pt
+*.pth
+*.onnx
+*.tflite
+*_ncnn_model/
