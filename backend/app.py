@@ -4,12 +4,17 @@ import json
 import math
 import os
 import re
+import sqlite3
+import time
+from datetime import datetime, timezone
 from ipaddress import ip_address, ip_network
 from secrets import compare_digest
 from urllib.parse import urlsplit
 
 from flask import Flask, jsonify, request
 from werkzeug.exceptions import BadRequest, HTTPException
+
+from backend.database import TelemetryStore
 
 
 TOKEN = re.compile(r"[A-Za-z0-9_-]{32,128}")
@@ -106,6 +111,52 @@ def storage_unavailable():
     return error(503, "storage_unavailable", "Telemetry storage is unavailable.")
 
 
+def reading_error(kind, report):
+    # SQLite can silently coerce numeric strings and booleans to REAL.
+    if kind == "rover":
+        measurements = ("obstacle_cm",)
+    else:
+        measurements = REPORT_FIELDS[kind] - {"animal_id", "signal_quality"}
+    for field in measurements:
+        value = report[field]
+        if value is not None and type(value) not in (int, float):
+            return error(422, "validation_error", "Expected a number or null.", field)
+    if kind == "band" and report["signal_quality"] not in (None, "good", "poor"):
+        return error(422, "validation_error", "Invalid pulse signal quality.", "signal_quality")
+    if kind == "rover":
+        # Rover reports live in memory, so no table constraints guard their state.
+        for field in ("moving", "target_locked", "camera_ready"):
+            if type(report[field]) is not bool:
+                return error(422, "validation_error", "Expected a boolean.", field)
+        mode = report["mode"]
+        if mode not in ("idle", "manual", "follow", "emergency_stop"):
+            return error(422, "validation_error", "Invalid rover mode.", "mode")
+        if report["obstacle_cm"] is not None and report["obstacle_cm"] <= 0:
+            return error(422, "validation_error", "Expected a positive distance.", "obstacle_cm")
+        reason = report["stop_reason"]
+        if reason not in (
+            None, "operator", "watchdog", "connection_lost", "obstacle",
+            "sensor_unavailable", "target_lost", "fault", "emergency_stop",
+        ):
+            return error(422, "validation_error", "Invalid stop reason.", "stop_reason")
+        stationary = mode in ("idle", "emergency_stop")
+        if (mode == "emergency_stop") != (reason == "emergency_stop"):
+            return error(422, "validation_error", "Inconsistent emergency state.")
+        if stationary and report["moving"]:
+            return error(422, "validation_error", "Stationary rover reports motion.", "moving")
+        if not stationary and (report["obstacle_cm"] is None or reason is not None):
+            return error(422, "validation_error", "Inconsistent drive state.")
+        if mode == "follow" and not (report["target_locked"] and report["camera_ready"]):
+            return error(422, "validation_error", "Follow requires a camera and target.")
+        control = report["control_id"]
+        if stationary and report["source"] == "hardware":
+            if not isinstance(control, str) or not re.fullmatch(r"[0-9a-f]{16}", control):
+                return error(422, "validation_error", "Invalid control ID.", "control_id")
+        elif control is not None:
+            return error(422, "validation_error", "Expected a null control ID.", "control_id")
+    return None
+
+
 def origin(url):
     return url.scheme, url.hostname, url.port or (443 if url.scheme == "https" else 80)
 
@@ -124,6 +175,11 @@ def create_app():
         or laptop.query or laptop.fragment or laptop.port == 0
     ):
         raise ValueError("LMS_LAPTOP_URL must be an HTTP(S) origin")
+
+    store = TelemetryStore(os.environ.get("LMS_DB_PATH") or "livestock.sqlite3")
+    app.extensions["telemetry"] = store
+    if not store.ready():
+        app.logger.warning("Telemetry storage unavailable. Will retry on the next request.")
 
     @app.before_request
     def restrict_access():
@@ -168,12 +224,17 @@ def create_app():
     def health():
         if request.query_string or request.stream.read(1):
             return error(422, "validation_error", "Health accepts no parameters or body.")
-        return storage_unavailable()
+        if not store.ready():
+            return storage_unavailable()
+        return jsonify(status="ok")
 
     @app.post("/api/telemetry/band", defaults={"kind": "band"})
     @app.post("/api/telemetry/barn", defaults={"kind": "barn"})
     @app.post("/api/telemetry/rover", defaults={"kind": "rover"})
     def telemetry(kind):
+        received_tick = time.monotonic()
+        received_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        received_at = received_at.replace("+00:00", "Z")
         role = authenticated_role(tokens)
         if role is None:
             return error(401, "unauthorized", "Missing or invalid credential.")
@@ -198,9 +259,19 @@ def create_app():
         required = REPORT_FIELDS[kind] | {"device_id", "source"}
         if report.keys() != required:
             return error(422, "validation_error", "Missing or unexpected telemetry fields.")
-        problem = identity_error(kind, role, report)
+        problem = identity_error(kind, role, report) or reading_error(kind, report)
         if problem is not None:
             return problem
-        return storage_unavailable()
+        try:
+            store.save(kind, report, received_at, received_tick)
+        except sqlite3.Error as exc:
+            if getattr(exc, "sqlite_errorname", None) == "SQLITE_CONSTRAINT_CHECK":
+                return error(422, "validation_error", "Inconsistent or out-of-range reading.")
+            return storage_unavailable()
+        except OverflowError:
+            return error(422, "validation_error", "Number outside the storage range.")
+        return jsonify(
+            device_id=report["device_id"], source=report["source"], received_at=received_at,
+        )
 
     return app
