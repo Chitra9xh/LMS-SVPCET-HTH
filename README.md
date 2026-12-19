@@ -58,6 +58,31 @@ reports. No hardware is required.
 - Set `LMS_SIMULATOR_INTERVAL_S` to the same positive interval on both ends
   (default 2 seconds). A device goes offline after three missed intervals.
 
+## Open the dashboard
+
+With Flask running, open [http://127.0.0.1:5000/](http://127.0.0.1:5000/)
+on the laptop. Flask serves the page, CSS and JavaScript locally. No frontend
+build, internet connection or device token is needed in the browser.
+
+- **Overview** lists devices after their first accepted report. Filter the
+  registry by hardware or simulation. The page checks health, devices and
+  latest readings every two seconds, skipping polls while a request is pending.
+  If a refresh fails, connectivity is unknown and previous data may be stale.
+- **Livestock** and **Environment** let you select a device, measurement and
+  time window from 5 minutes to 24 hours. The chart shows up to the newest
+  500 reports in chronological order. Missing measurements break the line.
+  Point at the chart or focus it and use the arrow keys to inspect samples.
+  The browser displays UTC receipt times in local time.
+- **Rover** shows the selected device's latest status. Offline reports are
+  historical. Camera readiness comes from the report and does not supply a
+  video feed. Camera forwarding and commands are unavailable for both sources.
+  **The dashboard cannot move or stop a rover, even in an emergency.**
+- **Alerts** is unavailable. The dashboard does not generate alerts.
+
+The test command above checks dashboard access, local assets and disabled
+controls. To try the interface without hardware, send the simulated barn
+example described above, then select its device under **Environment**.
+
 ## Layout and ownership
 
 Create each remaining directory with its first implementation, test or document.
@@ -105,3 +130,25 @@ The backend uses these official examples and guides for implementation details.
 - Python [unittest](https://docs.python.org/3/library/unittest.html) and
   [TemporaryDirectory](https://docs.python.org/3/library/tempfile.html#tempfile.TemporaryDirectory)
   for isolated tests. The example payloads use illustrative data.
+
+Dashboard implementation references
+
+- Flask [file serving](https://flask.palletsprojects.com/en/stable/api/#flask.send_from_directory)
+  and [test client](https://flask.palletsprojects.com/en/stable/testing/), plus
+  Python [HTMLParser](https://docs.python.org/3/library/html.parser.html) for
+  checking the initial markup.
+- MDN [Fetch](https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch),
+  [timeouts](https://developer.mozilla.org/en-US/docs/Web/API/AbortSignal/timeout_static),
+  [intervals](https://developer.mozilla.org/en-US/docs/Web/API/Window/setInterval)
+  and [URLSearchParams](https://developer.mozilla.org/en-US/docs/Web/API/URLSearchParams)
+  for polling and bounded queries.
+- MDN [CSS Grid](https://developer.mozilla.org/en-US/docs/Web/CSS/Guides/Grid_layout/Basic_concepts),
+  [textContent](https://developer.mozilla.org/en-US/docs/Web/API/Node/textContent),
+  [fieldsets](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/fieldset)
+  and [disabled controls](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/disabled)
+  for responsive panels and read-only rover controls.
+- MDN [createElementNS](https://developer.mozilla.org/en-US/docs/Web/API/Document/createElementNS),
+  [SVG paths](https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Element/path)
+  and [ResizeObserver](https://developer.mozilla.org/en-US/docs/Web/API/ResizeObserver)
+  for responsive charts. After reviewing the [Chart.js line chart example](https://www.chartjs.org/docs/latest/charts/line.html),
+  we used native SVG to keep single-series charts offline without a library.

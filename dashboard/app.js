@@ -38,6 +38,8 @@ const sensor = document.querySelector("#sensor");
 const metrics = document.querySelector("#metrics");
 const period = document.querySelector("#period");
 const plot = document.querySelector("#plot");
+const roverPanel = document.querySelector("#rover-panel");
+const roverPicker = document.querySelector("#rover-picker");
 const number = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 });
 const historyLimit = 500;
 
@@ -45,6 +47,9 @@ let devices = null;
 let latest = [];
 let busy = false;
 let selectedDevice;
+let roverDevice = null;
+let roverReport = null;
+let roverFailed = false;
 let metric;
 let historyKey;
 let series = null;
@@ -59,7 +64,7 @@ function showIdentity(container, device) {
   origin.classList.toggle("simulation", device.source === "simulation");
 
   const status = container.querySelector(".status");
-  status.textContent = stale ? "Unknown" : device.online ? "Online" : "Offline";
+  status.textContent = stale || device.online === null ? "Unknown" : device.online ? "Online" : "Offline";
   status.classList.toggle("online", !stale && device.online);
 }
 
@@ -94,6 +99,7 @@ function render() {
   document.querySelector("#alerts-panel").hidden = !registry.hidden;
   warning.hidden = !stale || registry.hidden;
   renderReadings(types[view]);
+  renderRover(view === "rover");
   if (registry.hidden) return;
 
   if (!summary.hidden) renderSummary();
@@ -175,6 +181,14 @@ function buildMetrics(fields) {
   }
 }
 
+// Keep native pickers and keyboard focus stable during refreshes.
+function updatePicker(picker, group) {
+  if (group.length === picker.length && group.every((d, i) => d.device_id === picker.options[i].value)) return;
+  const previous = picker.value;
+  picker.replaceChildren(...group.map(d => new Option(d.device_id, d.device_id)));
+  if (group.some(d => d.device_id === previous)) picker.value = previous;
+}
+
 function renderReadings(type) {
   const fields = measurements[type?.kind];
   const group = fields && devices?.filter(device => device.kind === type.kind);
@@ -186,12 +200,7 @@ function renderReadings(type) {
     return;
   }
 
-  // Keep the native picker and keyboard focus stable during refreshes.
-  if (group.length !== sensor.length || group.some((d, i) => d.device_id !== sensor.options[i].value)) {
-    const previous = sensor.value;
-    sensor.replaceChildren(...group.map(d => new Option(d.device_id, d.device_id)));
-    if (group.some(d => d.device_id === previous)) sensor.value = previous;
-  }
+  updatePicker(sensor, group);
   if (!fields.includes(metric)) buildMetrics(fields);
   selectedDevice = group[sensor.selectedIndex];
   showIdentity(readings, selectedDevice);
@@ -252,6 +261,85 @@ function renderHistory() {
 
 function matchesDevice(row, device) {
   return row?.device_id === device.device_id && row.source === device.source;
+}
+
+function renderRover(visible) {
+  roverPanel.hidden = !visible;
+  const group = visible && devices ? devices.filter(device => device.kind === "rover" &&
+    device.device_id === (device.source === "hardware" ? "rover-01" : "sim-rover-01")) : [];
+  if (visible) updatePicker(roverPicker, group);
+  const selected = group[roverPicker.selectedIndex];
+  if (selected?.device_id !== roverDevice?.device_id) {
+    roverReport = null;
+    roverFailed = false;
+  }
+  roverDevice = selected;
+  if (!visible) return;
+
+  roverPicker.disabled = !selected;
+  if (!selected) roverPicker.add(new Option("No rover selected", ""));
+  for (const badge of roverPanel.querySelectorAll(".source, .status")) badge.hidden = !selected;
+  // A previous status response cannot override a newer offline device list.
+  const online = roverFailed ? null : selected?.online && (roverReport?.online ?? true);
+  if (selected) showIdentity(roverPanel, { ...selected, online });
+  const simulated = selected?.source === "simulation";
+  document.querySelector("#camera-source").textContent = selected ? selected.device_id : "";
+  document.querySelector("#camera-note").textContent = simulated
+    ? "No simulated frames are available." : "Camera forwarding is not enabled.";
+  document.querySelector("#control-note").textContent = simulated
+    ? "Simulation is read-only. No commands can be sent."
+    : "This dashboard cannot move or stop the rover.";
+  showRoverReport(online);
+}
+
+function showRoverReport(online) {
+  const report = roverReport?.status;
+  const unavailable = stale || roverFailed;
+  const note = document.querySelector("#rover-report");
+  if (report) {
+    const label = unavailable || !online ? "Historical report" : "Received";
+    note.textContent = label + " · " + lastSeen.format(new Date(roverReport.received_at));
+  } else if (unavailable) note.textContent = "Rover status unavailable.";
+  else if (!devices) note.textContent = "Loading devices…";
+  else if (!roverDevice) note.textContent = "Waiting for the first rover report.";
+  else if (!roverReport) note.textContent = "Loading rover status…";
+  else note.textContent = "No rover report since the server restarted.";
+  if (roverFailed && !stale) note.textContent += " Retrying…";
+
+  const label = value => value[0].toUpperCase() + value.slice(1).replaceAll("_", " ");
+  document.querySelector("#mode").textContent = report ? label(report.mode) : "—";
+  document.querySelector("#obstacle").textContent = report?.obstacle_cm == null
+    ? "Unavailable" : number.format(report.obstacle_cm) + " cm";
+  document.querySelector("#stop-reason").textContent = !report ? "—"
+    : report.stop_reason ? label(report.stop_reason) : "None reported";
+  document.querySelector("#target-lock").textContent = !report ? "—" : report.target_locked ? "Locked" : "No lock";
+  document.querySelector("#camera-ready").textContent = !report ? "—" : report.camera_ready ? "Yes" : "No";
+}
+
+function validRover(data, device) {
+  const status = data?.status;
+  if (status === null) return data.received_at === null && data.online === false;
+  return matchesDevice(status, device) && typeof data.online === "boolean" &&
+    typeof data.received_at === "string" && Number.isFinite(Date.parse(data.received_at)) &&
+    ["idle", "manual", "follow", "emergency_stop"].includes(status.mode) &&
+    typeof status.camera_ready === "boolean" && typeof status.target_locked === "boolean" &&
+    (status.stop_reason === null || typeof status.stop_reason === "string") &&
+    (status.obstacle_cm === null || (Number.isFinite(status.obstacle_cm) && status.obstacle_cm > 0));
+}
+
+async function loadRover(device) {
+  const query = new URLSearchParams({ device_id: device.device_id });
+  try {
+    const data = await getJSON("/api/rover/status?" + query);
+    if (device !== roverDevice) return;
+    if (!validRover(data, device)) throw new Error("Invalid rover status");
+    roverReport = data;
+    roverFailed = false;
+  } catch {
+    if (device !== roverDevice) return;
+    roverFailed = true;
+  }
+  renderRover(true);
 }
 
 async function getJSON(path) {
@@ -317,16 +405,17 @@ async function loadHistory(key) {
 }
 
 // A single request sequence owns both scheduled and operator-initiated updates.
-async function poll(historyOnly = false) {
+async function poll(detailOnly = false) {
   if (busy) return;
   busy = true;
   refresh.disabled = true;
   try {
-    if (!historyOnly) await loadSnapshot();
-    while (historyKey && !stale) {
-      const requested = historyKey;
-      await loadHistory(requested);
-      if (requested === historyKey) break;
+    if (!detailOnly) await loadSnapshot();
+    while (!stale && (historyKey || roverDevice)) {
+      const requested = historyKey || roverDevice;
+      if (roverDevice) await loadRover(roverDevice);
+      else await loadHistory(historyKey);
+      if (requested === (historyKey || roverDevice)) break;
     }
   } finally {
     busy = false;
@@ -336,7 +425,7 @@ async function poll(historyOnly = false) {
 
 function changeSelection() {
   render();
-  if (historyKey) poll(true);
+  if (historyKey || roverDevice) poll(true);
 }
 
 window.addEventListener("hashchange", () => {
@@ -350,6 +439,7 @@ for (const filter of filters) {
   });
 }
 sensor.addEventListener("change", changeSelection);
+roverPicker.addEventListener("change", changeSelection);
 period.addEventListener("change", changeSelection);
 refresh.addEventListener("click", () => poll());
 

@@ -50,6 +50,13 @@
       <symbol id="tilt" viewBox="0 0 24 24">
         <path d="M3 19h18M3 19 19 5m-7 6a12 12 0 0 1 3 8"/>
       </symbol>
+      <symbol id="lock" viewBox="0 0 24 24">
+        <rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/>
+      </symbol>
+      <symbol id="target" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>
+      </symbol>
+      <symbol id="direction" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
       <path id="cloud" d="M0 11q0-6 9-5 8-13 20-1 9-2 11 6Z" fill="white" opacity=".85"/>
       <g id="trees">
         <path d="M1 37Q2-3 9 0q6 2 6 37M18 37q1-26 6-26t6 26Z" fill="currentColor"/>
@@ -228,6 +235,62 @@
             <output id="sample" aria-live="off"></output>
           </figcaption>
         </figure>
+      </section>
+    </section>
+
+    <section id="rover-panel" aria-label="Rover monitoring" hidden>
+      <section class="panel" aria-label="Reported rover status">
+        <div class="device-info">
+          <select id="rover-picker" aria-label="Rover device" disabled></select>
+          <span class="source" hidden></span>
+          <span class="status" hidden></span>
+          <span id="rover-report"></span>
+        </div>
+        <dl id="rover-stats">
+          <div><dt>Mode</dt><dd id="mode">—</dd></div>
+          <div><dt>Obstacle distance</dt><dd id="obstacle">—</dd></div>
+          <div><dt>Stop reason</dt><dd id="stop-reason">—</dd></div>
+          <div><dt>Target lock</dt><dd id="target-lock">—</dd></div>
+          <div><dt>Camera ready</dt><dd id="camera-ready">—</dd></div>
+        </dl>
+      </section>
+
+      <section class="panel camera" aria-labelledby="camera-title">
+        <div class="toolbar">
+          <h2 id="camera-title">Camera preview</h2>
+          <span id="camera-source"></span>
+        </div>
+        <div class="viewfinder">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M2 2l20 20M7 5h7q2 0 2 2v5l6-4v9l-3-2m-3 2q0 2-2 2H4q-2 0-2-2V7q0-2 2-2"/>
+          </svg>
+          <h3>Preview unavailable</h3>
+          <p id="camera-note">Camera forwarding is not enabled.</p>
+        </div>
+      </section>
+
+      <section class="panel controls" aria-labelledby="controls-title">
+        <div class="toolbar">
+          <h2 id="controls-title">Rover controls</h2>
+          <span><svg aria-hidden="true"><use href="#lock"/></svg>Disabled</span>
+        </div>
+        <p id="control-note">This dashboard cannot move or stop the rover.</p>
+        <fieldset disabled aria-labelledby="controls-title" aria-describedby="control-note">
+          <div class="drive-pad">
+            <button type="button" disabled aria-label="Forward"><svg><use href="#direction"/></svg></button>
+            <button type="button" disabled aria-label="Turn left"><svg><use href="#direction"/></svg></button>
+            <button type="button" disabled>Stop</button>
+            <button type="button" disabled aria-label="Turn right"><svg><use href="#direction"/></svg></button>
+            <button type="button" disabled aria-label="Backward"><svg><use href="#direction"/></svg></button>
+          </div>
+          <div class="drive-actions">
+            <button type="button" disabled><svg aria-hidden="true"><use href="#target"/></svg>Follow</button>
+            <button type="button" disabled class="emergency">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2h8l6 6v8l-6 6H8l-6-6V8Zm4 5v6m0 4v.1"/></svg>
+              Emergency stop
+            </button>
+          </div>
+        </fieldset>
       </section>
     </section>
 
