@@ -1,4 +1,4 @@
-// Smart band sensors on a USB-powered ESP8266.
+// Smart band sensors and telemetry on a USB-powered ESP8266.
 //
 // Power every module from 3V3. The ESP8266 pins are not 5 V tolerant.
 // SDA and SCL are shared by the MAX30102, MPU6050 and SSD1306.
@@ -6,12 +6,23 @@
 
 #include <Arduino.h>
 #include <DallasTemperature.h>
+#include <ESP8266HTTPClient.h>
+#include <ESP8266WiFi.h>
 #include <MAX30105.h>
 #include <OneWire.h>
 #include <U8x8lib.h>
 #include <Wire.h>
 
-#include "pulse_window.h"
+#include "band_report.h"
+
+#if !__has_include("secrets.h")
+#error "Copy include/config.example.h to include/secrets.h and fill it in"
+#endif
+#include "secrets.h"
+
+static_assert(validToken(LMS_BAND_TOKEN), "LMS_BAND_TOKEN is missing or invalid");
+static_assert(validHardwareAnimalId(ANIMAL_ID), "ANIMAL_ID is invalid");
+static_assert(validLaptopUrl(LMS_LAPTOP_URL), "LMS_LAPTOP_URL is invalid");
 
 constexpr uint8_t SDA_PIN = 4;       // D2
 constexpr uint8_t SCL_PIN = 5;       // D1
@@ -28,13 +39,9 @@ constexpr uint32_t REPORT_PERIOD_MS = 2000;
 constexpr uint32_t PULSE_STALL_MS = 1000;
 constexpr uint32_t PULSE_WINDOW_MS = 6000;
 constexpr float MOVEMENT_LIMIT_G = 0.3f; // starting point, not calibrated
-
-// NAN and a null quality mean unavailable.
-struct Readings {
-  PulseReading pulse;
-  float contactTempC = NAN;
-  float activityG = NAN;
-};
+// Applies to connecting and again to the response. Together they must stay
+// below the 1.28 s that the pulse FIFO can hold.
+constexpr uint16_t HTTP_TIMEOUT_MS = 500;
 
 MAX30105 pulse; // This driver also covers the MAX30102.
 OneWire oneWire(ONE_WIRE_PIN);
@@ -226,7 +233,32 @@ void showRow(uint8_t row, const char *name, float value, uint8_t decimals) {
   oled.printf("%-8s%-8s", name, text);
 }
 
-void showReadings(const Readings &readings) {
+// Send one report. A failed report is dropped, never sent again.
+bool sendReport(const Readings &readings) {
+  static int lastResult = 0;
+  int result = HTTPC_ERROR_NOT_CONNECTED;
+  if (WiFi.status() == WL_CONNECTED) {
+    char body[256];
+    if (!formatReport(body, sizeof(body), ANIMAL_ID, readings)) return false;
+    WiFiClient client;
+    HTTPClient http;
+    http.setReuse(false);
+    http.setTimeout(HTTP_TIMEOUT_MS);
+    http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+    if (http.begin(client, String(LMS_LAPTOP_URL) + "/api/telemetry/band")) {
+      http.addHeader("Content-Type", "application/json");
+      http.addHeader("Authorization", String("LMS ") + LMS_BAND_TOKEN);
+      result = http.POST((const uint8_t *)body, strlen(body));
+      http.end();
+    }
+  }
+  // Positive results are HTTP status codes, negative ones connection errors.
+  if (result != lastResult) Serial.printf("Telemetry result %d\n", result);
+  lastResult = result;
+  return result == HTTP_CODE_OK;
+}
+
+void showReadings(const Readings &readings, bool sent) {
   const char *quality = readings.pulse.quality ? readings.pulse.quality : "unknown";
   Serial.printf("bpm=%.0f spo2=%.0f quality=%s contact_c=%.2f activity_g=%.4f\n",
                 readings.pulse.heartRateBpm, readings.pulse.spo2Pct, quality,
@@ -238,6 +270,8 @@ void showReadings(const Readings &readings) {
   showRow(4, "Move g", readings.activityG, 3);
   oled.setCursor(0, 6);
   oled.printf("%-8s%-8s", "Signal", quality);
+  oled.setCursor(0, 7);
+  oled.printf("%-8s%-8s", "Laptop", sent ? "ok" : "offline");
 }
 
 void setup() {
@@ -250,6 +284,11 @@ void setup() {
   if (!motionReady) Serial.println("MPU6050 missing");
   if (!probeReady) Serial.println("DS18B20 missing");
   if (!oledReady) Serial.println("OLED missing");
+
+  WiFi.persistent(false); // Keep credentials out of the flash settings area.
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleepMode(WIFI_NONE_SLEEP);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD); // Reconnects by itself after a loss.
 }
 
 void loop() {
@@ -264,6 +303,8 @@ void loop() {
   lastReport = millis();
   // Read before checking, so a restarted probe has time to convert.
   const Readings readings = takeReadings();
+  const bool sent = sendReport(readings);
+  samplePulse();
   checkSensors();
-  showReadings(readings);
+  showReadings(readings, sent);
 }
