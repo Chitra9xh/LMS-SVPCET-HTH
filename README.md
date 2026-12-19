@@ -2,8 +2,8 @@
 
 LMS is a prototype for the **Hack the Hardware** hackathon. The goal is to
 bring livestock readings, nearby environmental conditions and rover controls
-together on a laptop dashboard. A simulator will support development without
-physical devices.
+together on a laptop dashboard. The [virtual simulator](#run-the-virtual-simulator)
+can supply readings without physical devices.
 
 Start with the [four-device architecture](docs/ARCHITECTURE.md) and the
 [HTTP API contract](docs/API_CONTRACT.md). The contract covers telemetry,
@@ -83,9 +83,61 @@ remembers your choice across visits when local storage is available.
   **The dashboard cannot move or stop a rover, even in an emergency.**
 - **Alerts** is unavailable. The dashboard does not generate alerts.
 
-The test command above checks dashboard access, local assets and disabled
-controls. To try the interface without hardware, send the simulated barn
-example described above, then select its device under **Environment**.
+The test command above covers dashboard access, local assets, disabled
+controls and simulator compatibility with Flask.
+
+## Run the virtual simulator
+
+Use the activated Bash shell from the backend setup. Stop the foreground
+Flask process with Ctrl+C first. Running both processes in the same shell
+lets them inherit the same temporary `LMS_SIMULATOR_TOKEN`. Keep the token
+out of command arguments and Git. The simulator uses only the Python
+standard library and posts to `LMS_LAPTOP_URL` (default `http://127.0.0.1:5000`).
+
+```bash
+export LMS_SIMULATOR_INTERVAL_S=2
+python -m flask --app backend.app run --host 127.0.0.1 --port 5000 &
+lms_pid=$!
+# Once Flask is listening, choose one run at a time.
+python simulator/simulate.py --animals 3 --stations 1 --seed 42 --rover --duration 60
+python simulator/simulate.py --scenario high-temperature --interval 2 --duration 90
+python simulator/simulate.py --scenario reconnect --duration 60
+# Stop the background Flask process after the last run.
+kill "$lms_pid"
+```
+
+Open the dashboard and filter by **Simulation**. The defaults are three
+animals, one station, seed 42, `normal` and no rover. Both counts allow
+1–99. Omit `--duration` to run until Ctrl+C. Set the same interval in
+seconds for Flask and the simulator. `--interval` overrides the simulator's
+environment setting only. Run `python simulator/simulate.py --help` for options.
+
+Each device has a repeatable sequence. The laptop assigns actual receipt
+times. Interrupted deliveries are discarded without replay. Synthetic values
+are demonstration assumptions and have no veterinary validation.
+
+Band and barn scenarios start with ten normal reports. Numeric changes
+build over the next six reports and persist. Only the first device of each
+affected type changes, so other devices can serve as comparisons.
+
+| `--scenario` | Behaviour |
+| --- | --- |
+| `normal` | Gradual variation around each device's baseline. |
+| `high-temperature` | Raise contact temperature by 2.5 °C. |
+| `high-heart-rate` | Raise heart rate by 35 bpm. |
+| `low-activity` / `high-activity` | Scale activity to 10% or 350% of its normal value. |
+| `heat-stress` | Raise barn temperature by 13 °C and humidity by 22 percentage points. |
+| `missing` | Send null measurements from the first band and barn. Both stay online. |
+| `poor-signal` | Mark pulse quality poor and send null heart rate and SpO₂. |
+| `disconnect` | Stop sending from `sim-band-01` for the rest of the run. |
+| `reconnect` | Skip six reports from that band, then resume with a fresh sample. Flask marks it offline after three intervals. |
+| `rover-emergency` | With `--rover`, hold emergency stop after the mock drive. |
+
+`--rover` adds read-only `sim-rover-01` telemetry. Three idle reports and
+four manual reports precede a stationary operator or emergency stop.
+The [labelled JPEG test card](simulator/mock-rover.jpg) is a static fixture.
+There is no live preview, so the simulator keeps `camera_ready` false,
+omits follow mode and always sends a null `control_id`. It sends no commands.
 
 ## Layout and ownership
 
@@ -161,3 +213,15 @@ Dashboard implementation references
   and [ResizeObserver](https://developer.mozilla.org/en-US/docs/Web/API/ResizeObserver)
   for responsive charts. After reviewing the [Chart.js line chart example](https://www.chartjs.org/docs/latest/charts/line.html),
   we used native SVG to keep single-series charts offline without a library.
+
+Simulator implementation references
+
+- Python [seeded generators](https://docs.python.org/3/library/random.html),
+  [argument parsing](https://docs.python.org/3/library/argparse.html) and
+  [monotonic timing](https://docs.python.org/3/library/time.html) for repeatable
+  device sequences, scenario options and scheduling.
+- Python [JSON encoding](https://docs.python.org/3/library/json.html),
+  [URL parsing](https://docs.python.org/3/library/urllib.parse.html),
+  [requests and redirect handlers](https://docs.python.org/3/library/urllib.request.html)
+  and [HTTP errors](https://docs.python.org/3/library/urllib.error.html)
+  for authenticated reports with redirects disabled.
