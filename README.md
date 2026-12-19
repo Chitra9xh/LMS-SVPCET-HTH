@@ -28,13 +28,14 @@ Create each remaining directory with its first implementation, test or document.
 
 | Planned path | Responsibility | Owner |
 | --- | --- | --- |
+| `docs/HARDWARE_SETUP.md` | Hardware setup | ADITRI |
+| `tests/` | Component tests and joint integration checks | ADITRI |
 | `backend/` | Flask application, SQLite storage, analytics and disease checker | Chitransh |
 | `dashboard/`, `simulator/` | Browser interface and simulated devices | Chitransh |
 | `firmware/esp8266-band/` | Smart band firmware and sensors | Siddhant |
 | `rover/`, `barn/` | Rover control, safety, vision and mobile environmental station | Siddhant |
 | `docs/` | Architecture and interfaces | Chitransh |
-| `docs/HARDWARE_SETUP.md` | Hardware setup | Siddhant |
-| `tests/` | Component tests and joint integration checks | Both |
+
 
 Work on a separate `issue-<number>-<short-description>` branch for each issue.
 Agree on shared interface changes together before implementation. Coordinate
