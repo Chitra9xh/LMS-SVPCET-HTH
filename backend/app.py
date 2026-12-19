@@ -11,7 +11,7 @@ from ipaddress import ip_address, ip_network
 from secrets import compare_digest
 from urllib.parse import urlsplit
 
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_from_directory
 from werkzeug.exceptions import BadRequest, HTTPException
 
 from backend.database import TelemetryStore, UnknownDevice, WrongDeviceKind
@@ -281,6 +281,17 @@ def create_app():
         if exc.code == 400:
             return error(400, "invalid_json", "Invalid request body.")
         return error(500, "internal_error", "Internal server error.")
+
+    # Keep the dashboard under the same loopback and origin checks as API reads.
+    @app.get("/", defaults={"filename": "index.html"})
+    @app.get("/style.css", defaults={"filename": "style.css"})
+    @app.get("/app.js", defaults={"filename": "app.js"})
+    def dashboard(filename):
+        response = send_from_directory("../dashboard", filename, conditional=False)
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'"
+        )
+        return response
 
     @app.get("/api/health")
     def health():

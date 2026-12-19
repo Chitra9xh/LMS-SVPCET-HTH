@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Farm overview · Livestock Monitor</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <symbol id="grid" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>
+        <rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>
+      </symbol>
+      <symbol id="cow" viewBox="0 0 24 24">
+        <path d="M6 10C2 10 2 7 1 5q3-1 6 1m11 4q4 0 5-5-3-1-6 1M7 6Q5 5 6 2m11 4q2-1 1-4"/>
+        <path d="M6 16V9q0-4 4-4h4q4 0 4 4v7M9 11v1m6-1v1M9 18h.1m5.9 0h.1"/>
+        <rect x="5" y="15" width="14" height="7" rx="3.5"/>
+      </symbol>
+      <symbol id="leaf" viewBox="0 0 24 24">
+        <path d="M20 3c0 10 1 18-10 16a7 7 0 0 1 0-14q7 0 10-2ZM3 22l12-12"/>
+      </symbol>
+      <symbol id="robot" viewBox="0 0 24 24">
+        <rect x="3" y="7" width="18" height="10" rx="3"/>
+        <path d="M12 7V3H9m-8 8v3m22-3v3M8 11v2m8-2v2M5 20h4m6 0h4"/>
+      </symbol>
+      <symbol id="bell" viewBox="0 0 24 24">
+        <path d="M10 20q2 3 4 0m-2-18v2m0 0a6 6 0 0 0-6 6c0 5-3 5-3 7h18c0-2-3-2-3-7a6 6 0 0 0-6-6Z"/>
+      </symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+      <path id="cloud" d="M0 11q0-6 9-5 8-13 20-1 9-2 11 6Z" fill="white" opacity=".85"/>
+      <g id="trees">
+        <path d="M1 37Q2-3 9 0q6 2 6 37M18 37q1-26 6-26t6 26Z" fill="currentColor"/>
+        <path d="M9 19v23m15-15v15" stroke="#263e39" stroke-width="2" opacity=".65"/>
+      </g>
+    </defs>
+  </svg>
+
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="#overview">
+        <svg viewBox="0 0 40 40" aria-hidden="true">
+          <rect width="40" height="40" rx="11" fill="#155b48"/>
+          <g fill="none" stroke="white" stroke-linejoin="round" stroke-linecap="round" stroke-width="2.1">
+            <path d="m7 20 5-8 8-4 8 4 5 8M11 17v6m18-6v6m-13 0v-6h8v6M6 24q12 0 21 8m7-8q-9 0-18 8M6 29l5 2"/>
+          </g>
+        </svg>
+        Livestock Monitor
+      </a>
+      <nav aria-label="Dashboard">
+        <a href="#overview" aria-current="page"><svg><use href="#grid"/></svg>Overview</a>
+        <a href="#livestock"><svg><use href="#cow"/></svg>Livestock</a>
+        <a href="#environment"><svg><use href="#leaf"/></svg>Environment</a>
+        <a href="#rover"><svg><use href="#robot"/></svg>Rover</a>
+        <a href="#alerts"><svg><use href="#bell"/></svg>Alerts</a>
+      </nav>
+      <span class="local">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/></svg>
+        Local only
+      </span>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="heading">
+      <h1>Farm overview</h1>
+      <div id="actions">
+        <span id="updated" role="status">Loading devices…</span>
+        <button id="refresh" disabled>
+          <svg viewBox="0 0 24 24"><path d="M20 4v6h-6M4 20v-6h6M4 9a8 8 0 0 1 15-1l1 2M4 14l1 2a8 8 0 0 0 15-1"/></svg>
+          Refresh
+        </button>
+      </div>
+    </div>
+    <p id="warning" role="alert" hidden></p>
+    <section id="summary" aria-label="Devices by type">
+      <a href="#livestock" class="card" data-kind="band">
+        <h2>Livestock</h2>
+        <svg class="arrow"><use href="#arrow"/></svg>
+        <div><strong>—</strong> <span>bands</span></div>
+        <small>Loading…</small>
+        <svg class="scene" viewBox="0 0 220 170" aria-hidden="true">
+          <use href="#cloud" x="62" y="32"/><use href="#cloud" transform="translate(131 36) scale(.8)"/>
+          <path fill="#b7dcca" d="M9 170Q71 83 135 98T220 71V170Z"/>
+          <use href="#trees" x="182" y="62" color="#609f7e"/>
+          <path fill="#8bc2a3" d="M0 170Q79 105 130 115T220 96V170Z"/>
+          <path fill="#62a581" d="M12 170Q136 159 220 119V170Z"/>
+          <path fill="#cfe9d3" d="M0 170Q66 105 220 162V170Z"/>
+          <ellipse cx="121" cy="148" rx="67" ry="6" fill="#47755c" opacity=".24"/>
+          <g fill="#293f3c">
+            <path d="M156 80q17-2 16 20l4 22" fill="none" stroke="#293f3c" stroke-width="3"/>
+            <path d="M175 114q8 6 1 15-6-11-1-15M93 109h17l-6 35h-8ZM132 107h15l-4 37h-8Z"/>
+            <path fill="#f3ada0" d="M123 115q9 24 28 1Z"/>
+            <path fill="#fffdf4" d="M65 78q15-11 39-3l41-1q24-1 20 25l-5 23 3 23h-11l-7-26q-19 10-52 1l-7 25H75l1-34Z"/>
+            <path d="M95 73q9 19 26 16t13-15ZM141 74q26-5 24 25l-5 23-8-3q-14-5-6-18t-5-27ZM104 122q-1-17 13-17t12 17q-10 4-25 0M75 144h11v5H74Zm77 0h11l1 5h-11Z"/>
+            <path d="M49 79Q30 80 29 65q11-4 23 6m24 8q20-2 19-16-13-2-23 8"/>
+            <path fill="#be8f61" d="M48 70q-8-8-3-16 2 8 12 9m12 0q9-2 12-10 3 11-4 17"/>
+            <path d="M45 78q-1-18 17-17t17 17l-6 24H52Z"/>
+            <path fill="#fffdf4" d="M55 63q7-4 14 0l-5 14 5 18H55l6-18Z"/>
+            <rect x="48" y="91" width="28" height="16" rx="8" fill="#f1b6a6"/>
+            <circle cx="56" cy="98" r="2"/><circle cx="68" cy="98" r="2"/>
+            <path stroke="white" stroke-width="3" stroke-linecap="round" d="M52 80h.2m19 0h.2"/>
+            <path fill="#e9b74b" d="M83 74h7v10h-7Z"/>
+          </g>
+        </svg>
+      </a>
+
+      <a href="#environment" class="card" data-kind="barn">
+        <h2>Environment</h2>
+        <svg class="arrow"><use href="#arrow"/></svg>
+        <div><strong>—</strong> <span>stations</span></div>
+        <small>Loading…</small>
+        <svg class="scene" viewBox="0 0 220 170" aria-hidden="true">
+          <use href="#cloud" x="121" y="26"/><use href="#cloud" x="30" y="57"/>
+          <path fill="#bfdde8" d="M0 170 89 81l19 10 29-24 23 18 60-26v111Z"/>
+          <path fill="#98c1ce" d="M0 170Q37 104 114 112T220 80v90Z"/>
+          <use href="#trees" x="38" y="86" color="#448885"/>
+          <path fill="#79afa3" d="M5 170Q56 124 110 133T220 105v65Z"/>
+          <path fill="#aecfc1" d="M0 170q130-43 220-33v33Z"/>
+          <g fill="#769eb2">
+            <path d="M156 135V66a16 16 0 1 1 32 0v69Z"/>
+            <path d="M156 64a16 16 0 1 1 32 0Z" fill="#355872"/>
+            <path d="M156 71h32m-32 12h32m-32 12h32m-32 12h32" stroke="#b7d3dd" stroke-width="3"/>
+          </g>
+          <path fill="#5589a8" d="M66 142V99l14-27 21-9 26 12 10 25v42Z"/>
+          <path fill="#356583" d="M134 100h41v42h-41Z"/>
+          <path fill="#2c4a63" d="m99 62 45 0 23 11 13 29h-46l-12-26Z"/>
+          <path d="m61 102 14-29 25-12 25 12 13 29M84 142v-35h33v35m-33-35 33 35m0-35-33 35M66 101v42h68v-42" fill="none" stroke="#fffcf0" stroke-width="4"/>
+          <path fill="#244960" d="M93 79h14v14H93Zm51 32h9v12h-9Zm16 0h9v12h-9Z"/>
+          <path d="M14 170q114-46 206-10v10Z" fill="#78ad97"/>
+          <path d="M162 153v-18m20 17v-20m20 18v-21m-45 12 63-8m-63 16 63-8" stroke="#fff9ea" stroke-width="3"/>
+        </svg>
+      </a>
+
+      <a href="#rover" class="card" data-kind="rover">
+        <h2>Rover</h2>
+        <svg class="arrow"><use href="#arrow"/></svg>
+        <div><strong>—</strong> <span>rovers</span></div>
+        <small>Loading…</small>
+        <svg class="scene" viewBox="0 0 220 170" aria-hidden="true">
+          <circle cx="68" cy="67" r="22" fill="#ffce70"/>
+          <use href="#cloud" x="38" y="75"/><use href="#cloud" transform="translate(137 32) scale(.8)"/>
+          <path fill="#f4d49e" d="M5 170Q45 87 106 102T220 67v103Z"/>
+          <path fill="#e8b880" d="M0 170Q90 120 152 122T220 89v81Z"/>
+          <path fill="#f7dfb2" d="M0 170q48-85 220-20v20Z"/>
+          <path fill="#d8a168" d="M46 170q77-3 174-43v43Z"/>
+          <ellipse cx="125" cy="148" rx="74" ry="7" fill="#926035" opacity=".34"/>
+          <g fill="#33434a">
+            <path d="M118 64h9v39h-9Zm39 31V57h3v38Z"/>
+            <circle cx="158.5" cy="56" r="4"/>
+            <rect x="101" y="45" width="43" height="26" rx="6"/>
+            <rect x="98" y="45" width="36" height="26" rx="6" fill="#52626b"/>
+            <circle cx="114" cy="58" r="10" fill="#172a35"/>
+            <circle cx="114" cy="58" r="5" fill="#82c7c6"/>
+            <circle cx="116" cy="56" r="2" fill="white"/>
+            <rect x="85" y="85" width="83" height="23" rx="6" fill="#ec9e3a"/>
+            <rect x="62" y="98" width="123" height="34" rx="6" fill="#c37127"/>
+            <rect x="62" y="98" width="75" height="34" rx="6" fill="#ffc455"/>
+            <rect x="75" y="104" width="44" height="16" rx="4"/>
+            <circle cx="86" cy="112" r="5" fill="#d9e7e7"/><circle cx="108" cy="112" r="5" fill="#d9e7e7"/>
+            <rect x="58" y="126" width="95" height="9" rx="3"/>
+            <g id="wheel">
+              <rect x="53" y="123" width="29" height="29" rx="11" fill="#263338"/>
+              <ellipse cx="71" cy="137" rx="11" ry="15"/>
+              <ellipse cx="71" cy="137" rx="6" ry="8" fill="#d4dbd5"/>
+            </g>
+            <use href="#wheel" transform="translate(58 -3) scale(1.03)"/>
+            <use href="#wheel" transform="translate(105 -3)"/>
+          </g>
+        </svg>
+      </a>
+    </section>
+
+    <section class="panel" id="registry" aria-labelledby="list-title">
+      <div class="toolbar">
+        <h2 id="list-title">Device registry <span id="count">—</span></h2>
+        <div id="sources" role="group" aria-label="Filter by source">
+          <button value="all" aria-pressed="true">All</button>
+          <button value="hardware" aria-pressed="false">Hardware</button>
+          <button value="simulation" aria-pressed="false">Simulation</button>
+        </div>
+      </div>
+      <table aria-labelledby="list-title">
+        <thead>
+          <tr><th>Device ID</th><th>Type</th><th>Source</th><th>Status</th><th>Last seen</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <div class="empty" id="message" role="status">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="11" r="2"/>
+          <path d="M8 7a6 6 0 0 0 0 8m8-8a6 6 0 0 1 0 8M5 4a10 10 0 0 0 0 14M19 4a10 10 0 0 1 0 14M12 13v8m-4 0h8"/>
+        </svg>
+        <h3>Loading devices…</h3>
+        <p></p>
+      </div>
+    </section>
+
+    <section id="alerts-panel" class="panel empty" hidden>
+      <svg><use href="#bell"/></svg>
+      <h2>Alerts unavailable</h2>
+      <p>Health and environmental alerts are not enabled yet.</p>
+    </section>
+    <noscript>Enable JavaScript to load device status.</noscript>
+  </main>
+
+  <template id="device">
+    <tr>
+      <th scope="row"><svg><use/></svg><span></span></th>
+      <td data-label="Type"></td>
+      <td data-label="Source"><span class="source"></span></td>
+      <td data-label="Status"><span class="status"></span></td>
+      <td data-label="Last seen"><time></time></td>
+    </tr>
+  </template>
+</body>
+</html>
