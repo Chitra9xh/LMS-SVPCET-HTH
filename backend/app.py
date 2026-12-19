@@ -6,7 +6,7 @@ import os
 import re
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from ipaddress import ip_address, ip_network
 from secrets import compare_digest
 from urllib.parse import urlsplit
@@ -14,10 +14,11 @@ from urllib.parse import urlsplit
 from flask import Flask, jsonify, request
 from werkzeug.exceptions import BadRequest, HTTPException
 
-from backend.database import TelemetryStore
+from backend.database import TelemetryStore, UnknownDevice, WrongDeviceKind
 
 
 TOKEN = re.compile(r"[A-Za-z0-9_-]{32,128}")
+UTC_MILLIS = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", re.ASCII)
 LAN_NETWORKS = tuple(
     map(ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"))
 )
@@ -85,8 +86,9 @@ def finite_number(text):
 def identity_error(kind, role, report):
     simulated = role == "simulator"
     source = "simulation" if simulated else "hardware"
-    if not isinstance(report["source"], str) or not isinstance(report["device_id"], str):
-        return error(422, "validation_error", "Source and device ID must be strings.")
+    for field in ("source", "device_id"):
+        if not isinstance(report[field], str):
+            return error(422, "validation_error", "Expected a string.", field)
     if report["source"] != source:
         return error(403, "forbidden", "Source does not match credential.", "source")
 
@@ -121,8 +123,30 @@ def reading_error(kind, report):
         value = report[field]
         if value is not None and type(value) not in (int, float):
             return error(422, "validation_error", "Expected a number or null.", field)
-    if kind == "band" and report["signal_quality"] not in (None, "good", "poor"):
-        return error(422, "validation_error", "Invalid pulse signal quality.", "signal_quality")
+    if kind == "band":
+        quality = report["signal_quality"]
+        if quality not in (None, "good", "poor"):
+            return error(422, "validation_error", "Invalid pulse signal quality.", "signal_quality")
+        for field in ("heart_rate_bpm", "spo2_pct"):
+            value = report[field]
+            if value is None:
+                continue
+            if quality != "good":
+                return error(422, "validation_error", "Pulse signal must be good.", field)
+            if value <= 0 or (field == "spo2_pct" and value > 100):
+                return error(422, "validation_error", "Pulse reading out of range.", field)
+        if report["activity"] is not None and report["activity"] < 0:
+            return error(422, "validation_error", "Activity cannot be negative.", "activity")
+    if kind == "barn":
+        humidity = report["humidity_pct"]
+        if humidity is not None and not 0 <= humidity <= 100:
+            return error(422, "validation_error", "Expected 0 to 100 percent.", "humidity_pct")
+        if report["pressure_hpa"] is not None and report["pressure_hpa"] <= 0:
+            return error(422, "validation_error", "Expected positive pressure.", "pressure_hpa")
+        for field in ("roll_deg", "pitch_deg"):
+            angle = report[field]
+            if angle is not None and not -180 <= angle < 180:
+                return error(422, "validation_error", "Expected -180 <= angle < 180.", field)
     if kind == "rover":
         # Rover reports live in memory, so no table constraints guard their state.
         for field in ("moving", "target_locked", "camera_ready"):
@@ -161,6 +185,29 @@ def origin(url):
     return url.scheme, url.hostname, url.port or (443 if url.scheme == "https" else 80)
 
 
+def query_error(*allowed, require_device=False):
+    if request.stream.read(1):
+        return error(422, "validation_error", "GET requests cannot have a body.")
+    for name, values in request.args.lists():
+        if name not in allowed:
+            return error(422, "validation_error", "Unexpected query parameter.")
+        if len(values) != 1 or not values[0]:
+            return error(422, "validation_error", "Expected one nonempty value.", name)
+    if require_device and "device_id" not in request.args:
+        return error(422, "validation_error", "Device ID is required.", "device_id")
+    return None
+
+
+def timestamp(instant):
+    return instant.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def parse_timestamp(text):
+    if not UTC_MILLIS.fullmatch(text):
+        raise ValueError
+    return datetime.fromisoformat(text[:-1] + "+00:00")
+
+
 def create_app():
     app = Flask(__name__, static_folder=None)
     app.config["PROVIDE_AUTOMATIC_OPTIONS"] = False
@@ -176,7 +223,10 @@ def create_app():
     ):
         raise ValueError("LMS_LAPTOP_URL must be an HTTP(S) origin")
 
-    store = TelemetryStore(os.environ.get("LMS_DB_PATH") or "livestock.sqlite3")
+    interval = float(os.environ.get("LMS_SIMULATOR_INTERVAL_S") or "2")
+    if interval <= 0 or not math.isfinite(3 * interval):
+        raise ValueError("LMS_SIMULATOR_INTERVAL_S must be finite and positive")
+    store = TelemetryStore(os.environ.get("LMS_DB_PATH") or "livestock.sqlite3", interval)
     app.extensions["telemetry"] = store
     if not store.ready():
         app.logger.warning("Telemetry storage unavailable. Will retry on the next request.")
@@ -208,6 +258,18 @@ def create_app():
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    @app.errorhandler(sqlite3.Error)
+    def database_error(exc):
+        return storage_unavailable()
+
+    @app.errorhandler(UnknownDevice)
+    def unknown_device(exc):
+        return error(404, "not_found", "Unknown device.", "device_id")
+
+    @app.errorhandler(WrongDeviceKind)
+    def wrong_device_kind(exc):
+        return error(422, "validation_error", "Wrong device kind.", "device_id")
+
     @app.errorhandler(HTTPException)
     def http_error(exc):
         if exc.code == 405:
@@ -222,19 +284,68 @@ def create_app():
 
     @app.get("/api/health")
     def health():
-        if request.query_string or request.stream.read(1):
-            return error(422, "validation_error", "Health accepts no parameters or body.")
+        problem = query_error()
+        if problem is not None:
+            return problem
         if not store.ready():
             return storage_unavailable()
         return jsonify(status="ok")
+
+    @app.get("/api/devices")
+    def devices():
+        problem = query_error()
+        if problem is not None:
+            return problem
+        return jsonify(items=store.devices())
+
+    @app.get("/api/readings/latest")
+    def latest():
+        problem = query_error("device_id")
+        if problem is not None:
+            return problem
+        return jsonify(items=store.readings(request.args.get("device_id")))
+
+    @app.get("/api/readings/history")
+    def history():
+        problem = query_error("device_id", "from", "to", "limit", require_device=True)
+        if problem is not None:
+            return problem
+        args = request.args
+        limit = args.get("limit", "100").lstrip("0")
+        if not re.fullmatch(r"[0-9]{1,3}", limit) or int(limit) > 500:
+            return error(422, "validation_error", "Limit must be 1 to 500.", "limit")
+        try:
+            if "to" in args:
+                end = parse_timestamp(args["to"])
+            else:
+                # The exclusive cutoff must include a reading from earlier this millisecond.
+                now = datetime.now(timezone.utc)
+                end = now + timedelta(microseconds=-now.microsecond % 1000)
+        except ValueError:
+            return error(422, "validation_error", "Expected a UTC millisecond timestamp.", "to")
+        try:
+            start = parse_timestamp(args["from"]) if "from" in args else end - timedelta(hours=1)
+        except (ValueError, OverflowError):
+            return error(422, "validation_error", "Invalid start of history window.", "from")
+        if not timedelta(0) < end - start <= timedelta(days=1):
+            return error(422, "validation_error", "Use a positive window of at most 24 hours.")
+        return jsonify(items=store.readings(
+            args["device_id"], start=timestamp(start), end=timestamp(end), limit=int(limit),
+        ))
+
+    @app.get("/api/rover/status")
+    def rover_status():
+        problem = query_error("device_id", require_device=True)
+        if problem is not None:
+            return problem
+        return jsonify(store.rover(request.args["device_id"]))
 
     @app.post("/api/telemetry/band", defaults={"kind": "band"})
     @app.post("/api/telemetry/barn", defaults={"kind": "barn"})
     @app.post("/api/telemetry/rover", defaults={"kind": "rover"})
     def telemetry(kind):
         received_tick = time.monotonic()
-        received_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-        received_at = received_at.replace("+00:00", "Z")
+        received_at = timestamp(datetime.now(timezone.utc))
         role = authenticated_role(tokens)
         if role is None:
             return error(401, "unauthorized", "Missing or invalid credential.")
@@ -257,6 +368,9 @@ def create_app():
         if not isinstance(report, dict):
             return error(422, "validation_error", "Expected a JSON object.")
         required = REPORT_FIELDS[kind] | {"device_id", "source"}
+        missing = required - report.keys()
+        if len(missing) == 1 and not report.keys() - required:
+            return error(422, "validation_error", "Missing telemetry field.", missing.pop())
         if report.keys() != required:
             return error(422, "validation_error", "Missing or unexpected telemetry fields.")
         problem = identity_error(kind, role, report) or reading_error(kind, report)
@@ -264,10 +378,6 @@ def create_app():
             return problem
         try:
             store.save(kind, report, received_at, received_tick)
-        except sqlite3.Error as exc:
-            if getattr(exc, "sqlite_errorname", None) == "SQLITE_CONSTRAINT_CHECK":
-                return error(422, "validation_error", "Inconsistent or out-of-range reading.")
-            return storage_unavailable()
         except OverflowError:
             return error(422, "validation_error", "Number outside the storage range.")
         return jsonify(
