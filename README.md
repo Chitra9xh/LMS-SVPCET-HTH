@@ -7,8 +7,9 @@ physical devices.
 
 Start with the [four-device architecture](docs/ARCHITECTURE.md) and the
 [HTTP API contract](docs/API_CONTRACT.md). The contract covers telemetry,
-dashboard queries, rover commands and failure handling. The repository
-currently contains documentation and configuration only.
+dashboard queries, rover commands and failure handling. The Flask backend
+accepts band, barn and rover reports. It stores sensor history in SQLite
+and keeps the latest rover status in memory.
 
 ## Local configuration
 
@@ -21,6 +22,41 @@ currently contains documentation and configuration only.
 Use a separate Python virtual environment for each Python component. Keep
 dependencies with the component that uses them and check hardware compatibility
 before pinning versions. Use PlatformIO for the ESP8266 firmware.
+
+## Run the telemetry backend
+
+From the repository root in Bash, use Python 3.12 and a writable working
+directory. These commands enable simulated telemetry for this shell session.
+
+```bash
+python3 -m venv backend/.venv
+source backend/.venv/bin/activate
+python -m pip install -r backend/requirements.txt
+export LMS_SIMULATOR_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+python -m flask --app backend.app run --host 127.0.0.1 --port 5000
+```
+
+In another terminal, run `curl http://127.0.0.1:5000/api/health`. Expect
+`{"status":"ok"}`. Run `python -m unittest discover -s backend/tests -v`
+in the activated environment to test with temporary databases and sample
+reports. No hardware is required.
+
+- Send a [telemetry example](docs/API_CONTRACT.md#telemetry) to the matching
+  POST path with `Content-Type: application/json` and `Authorization: LMS <token>`.
+  The barn example uses the simulator credential. For hardware, export a
+  distinct token under each role's name from [.env.example](.env.example).
+  Blank tokens disable that role. Share each token privately with its sender.
+- For device testing on the dedicated Wi-Fi network, export `LMS_LAPTOP_URL`
+  with the laptop's LAN origin, for example `http://192.168.50.2:5000`, and
+  use `--host 0.0.0.0` on the isolated test laptop. Keep debug mode off.
+  Only health and authenticated telemetry are available over the LAN.
+  Query devices, latest readings, [history](docs/API_CONTRACT.md#get-apireadingshistory)
+  and rover status on the laptop via `127.0.0.1`.
+- Run one Flask process. It creates `LMS_DB_PATH` (default `livestock.sqlite3`)
+  at startup. A restart preserves devices and readings, clears rover status
+  and marks all devices offline until they report again.
+- Set `LMS_SIMULATOR_INTERVAL_S` to the same positive interval on both ends
+  (default 2 seconds). A device goes offline after three missed intervals.
 
 ## Layout and ownership
 
@@ -51,5 +87,21 @@ changes to the other owner's components and request their review before merging.
 | Rover | [BrickPi3 hardware support](https://github.com/DexterInd/BrickPi3), [Picamera2](https://www.raspberrypi.com/documentation/accessories/camera-software.html), [monotonic timers](https://docs.python.org/3/library/time.html#time.monotonic), [robot safety background](https://www.osha.gov/otm/section-4-safety-hazards/chapter-4) |
 | Planned vision evaluation | [Ultralytics YOLO11 pretrained models](https://docs.ultralytics.com/models/yolo11/), [Raspberry Pi and NCNN](https://docs.ultralytics.com/guides/raspberry-pi/) |
 
-The JSON examples illustrate this project's interface. No third-party code
-examples, model weights or datasets are included.
+The backend uses these official examples and guides for implementation details.
+
+- Flask [application factories](https://flask.palletsprojects.com/en/stable/patterns/appfactories/),
+  [error handlers](https://flask.palletsprojects.com/en/stable/errorhandling/)
+  and [test client](https://flask.palletsprojects.com/en/stable/testing/) for
+  startup, JSON errors and request tests.
+- Python [JSON decoder hooks](https://docs.python.org/3/library/json.html),
+  [UTC datetimes](https://docs.python.org/3/library/datetime.html) and
+  [secrets](https://docs.python.org/3/library/secrets.html) for duplicate
+  keys, receipt timestamps, token generation and comparison.
+- Python [sqlite3 placeholders, Row and connection context manager](https://docs.python.org/3/library/sqlite3.html),
+  SQLite [UPSERT](https://www.sqlite.org/lang_upsert.html) and
+  [transactions](https://www.sqlite.org/lang_transaction.html) for atomic
+  registration and storage. One connection serializes access, so the backend
+  keeps the default journal mode after evaluating [WAL](https://www.sqlite.org/wal.html).
+- Python [unittest](https://docs.python.org/3/library/unittest.html) and
+  [TemporaryDirectory](https://docs.python.org/3/library/tempfile.html#tempfile.TemporaryDirectory)
+  for isolated tests. The example payloads use illustrative data.
