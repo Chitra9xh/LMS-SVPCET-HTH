@@ -1,5 +1,39 @@
 "use strict";
 
+function initTheme() {
+  const toggle = document.querySelector("#theme");
+  const system = window.matchMedia("(prefers-color-scheme: dark)");
+  let preference;
+  try {
+    const saved = localStorage.getItem("lms-theme");
+    if (saved === "dark" || saved === "light") preference = saved;
+  } catch {
+    // Storage can be blocked by browser privacy settings.
+  }
+
+  function applyTheme() {
+    const theme = preference ?? (system.matches ? "dark" : "light");
+    document.documentElement.dataset.theme = theme;
+    toggle.setAttribute("aria-pressed", theme === "dark");
+    toggle.title = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
+  }
+
+  applyTheme();
+  toggle.hidden = false;
+  system.addEventListener("change", applyTheme);
+  toggle.addEventListener("click", () => {
+    preference = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    applyTheme();
+    try {
+      localStorage.setItem("lms-theme", preference);
+    } catch {
+      // The choice still works for this page.
+    }
+  });
+}
+
+initTheme();
+
 const types = {
   livestock: { kind: "band", label: "Smart band", unit: "band", icon: "cow" },
   environment: { kind: "barn", label: "Barn station", unit: "station", icon: "leaf" },

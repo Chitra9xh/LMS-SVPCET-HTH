@@ -64,6 +64,10 @@ With Flask running, open [http://127.0.0.1:5000/](http://127.0.0.1:5000/)
 on the laptop. Flask serves the page, CSS and JavaScript locally. No frontend
 build, internet connection or device token is needed in the browser.
 
+The dashboard follows the laptop's light or dark appearance by default.
+Use the moon or sun button in the header to switch modes. The browser
+remembers your choice across visits when local storage is available.
+
 - **Overview** lists devices after their first accepted report. Filter the
   registry by hardware or simulation. The page checks health, devices and
   latest readings every two seconds, skipping polls while a request is pending.
@@ -147,6 +151,11 @@ Dashboard implementation references
   [fieldsets](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/fieldset)
   and [disabled controls](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/disabled)
   for responsive panels and read-only rover controls.
+- MDN [color-scheme](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/color-scheme),
+  [matchMedia](https://developer.mozilla.org/en-US/docs/Web/API/Window/matchMedia),
+  [localStorage](https://developer.mozilla.org/en-US/docs/Web/API/Window/localStorage)
+  and [aria-pressed](https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Attributes/aria-pressed)
+  for system appearance, the saved theme and the toggle's accessible state.
 - MDN [createElementNS](https://developer.mozilla.org/en-US/docs/Web/API/Document/createElementNS),
   [SVG paths](https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Element/path)
   and [ResizeObserver](https://developer.mozilla.org/en-US/docs/Web/API/ResizeObserver)
