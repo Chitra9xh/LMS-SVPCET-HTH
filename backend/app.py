@@ -286,6 +286,8 @@ def create_app():
     @app.get("/", defaults={"filename": "index.html"})
     @app.get("/style.css", defaults={"filename": "style.css"})
     @app.get("/app.js", defaults={"filename": "app.js"})
+    @app.get("/fonts/outfit.woff2", defaults={"filename": "fonts/outfit.woff2"})
+    @app.get("/fonts/playfair-display.woff2", defaults={"filename": "fonts/playfair-display.woff2"})
     def dashboard(filename):
         response = send_from_directory("../dashboard", filename, conditional=False)
         response.headers["Content-Security-Policy"] = (

@@ -56,7 +56,19 @@ const measurements = {
   ],
 };
 
-const links = document.querySelectorAll("nav a");
+const links = document.querySelectorAll(".brand, nav a");
+const pageTitles = {
+  overview: "Farm overview",
+  livestock: "Herd",
+  environment: "Barn environment",
+  alerts: "Alerts",
+  rover: "Rover",
+};
+const landing = document.querySelector("#landing");
+const dashboard = document.querySelector("#dashboard");
+const content = document.querySelector("#content");
+const menu = document.querySelector("#menu");
+const bar = document.querySelector(".bar");
 const summary = document.querySelector("#summary");
 const registry = document.querySelector("#registry");
 const message = document.querySelector("#message");
@@ -142,12 +154,14 @@ function render() {
     else link.removeAttribute("aria-current");
   }
 
-  const title = view === "overview" ? "Farm overview" : view === "alerts" ? "Alerts" : current.textContent;
-  document.querySelector("h1").textContent = title;
-  document.title = title + " · Livestock Monitor";
+  landing.hidden = view !== "home";
+  dashboard.hidden = !landing.hidden;
+  const title = pageTitles[view];
+  dashboard.querySelector("h1").textContent = title || "";
+  document.title = title ? title + " · Livestock Monitor" : "Livestock Monitoring System";
   summary.hidden = view !== "overview";
-  registry.hidden = view === "alerts";
-  alertPanel.hidden = !registry.hidden;
+  alertPanel.hidden = view !== "alerts";
+  registry.hidden = dashboard.hidden || !alertPanel.hidden;
   warning.hidden = !stale || registry.hidden;
   renderReadings(types[view]);
   renderRover(view === "rover");
@@ -156,6 +170,27 @@ function render() {
 
   if (!summary.hidden) renderSummary();
   renderRegistry(types[view]);
+}
+
+function renderLanding(alertCount) {
+  const count = test => devices && !stale ? devices.filter(test).length : "—";
+  for (const type of deviceTypes) {
+    document.getElementById(type.kind + "-total").textContent = count(d => d.kind === type.kind);
+  }
+  const hardware = count(d => d.source === "hardware");
+  const simulated = count(d => d.source === "simulation");
+  document.querySelector("#hardware-total").textContent = hardware;
+  document.querySelector("#simulation-total").textContent = simulated;
+  document.querySelector("#source-summary").textContent = devices && !stale ?
+    hardware + " hardware · " + simulated + " simulated" : "";
+  document.querySelector("#online-total").textContent = stale ? "Connection lost" :
+    !devices ? "Connecting…" : !devices.length ? "No devices yet" :
+    count(d => d.online) + " of " + devices.length + (devices.length === 1 ? " device online" : " devices online");
+  document.querySelector("#active-total").textContent = alertCount ?? "—";
+  const problem = document.querySelector("#landing-warning");
+  problem.hidden = !stale && !alertFailed;
+  const message = (stale ? "Device status unavailable." : "Alerts unavailable.") + " Retrying automatically.";
+  if (!problem.hidden && problem.textContent !== message) problem.textContent = message;
 }
 
 function renderSummary() {
@@ -509,9 +544,11 @@ function barnCondition(device) {
 function renderAlerts() {
   const failed = alertFailed || stale;
   const badge = document.querySelector("#alert-count");
+  const total = activeAlerts?.length === 100 ? "100+" : activeAlerts?.length;
   badge.hidden = !failed && !activeAlerts?.length;
-  badge.textContent = failed ? "!" : activeAlerts?.length === 100 ? "100+" : activeAlerts?.length ?? "";
+  badge.textContent = failed ? "!" : total ?? "";
   badge.title = failed ? "Alerts unavailable" : "Active alerts";
+  if (!landing.hidden) renderLanding(failed ? null : total);
   updated.hidden = !alertPanel.hidden && failed;
   if (alertPanel.hidden) return;
   updatePicker(alertDevice, [{ device_id: "" }, ...(devices || [])]);
@@ -590,10 +627,39 @@ function changeSelection() {
   if (historyKey || roverDevice || !alertPanel.hidden) poll(true);
 }
 
+function closeMenu() {
+  menu.setAttribute("aria-expanded", "false");
+}
+
+menu.addEventListener("click", () => {
+  menu.setAttribute("aria-expanded", menu.getAttribute("aria-expanded") !== "true");
+});
+bar.addEventListener("keydown", event => {
+  if (event.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
+    closeMenu();
+    menu.focus();
+  }
+});
+document.addEventListener("focusin", event => {
+  if (!bar.contains(event.target)) closeMenu();
+});
+document.addEventListener("click", event => {
+  if (!bar.contains(event.target) || event.target.closest("a")) closeMenu();
+});
+window.matchMedia("(min-width: 1024px)").addEventListener("change", closeMenu);
+document.querySelector(".skip").addEventListener("click", event => {
+  event.preventDefault();
+  content.focus();
+  window.scrollTo(0, 0);
+});
+
 window.addEventListener("hashchange", () => {
+  closeMenu();
   source = "all";
   filteredAlerts = null;
   changeSelection();
+  content.focus({ preventScroll: true });
+  window.scrollTo(0, 0);
 });
 function changeAlertFilter() {
   filteredAlerts = null;

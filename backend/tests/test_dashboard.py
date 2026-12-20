@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 from backend.app import create_app
 
+FONTS = ("/fonts/outfit.woff2", "/fonts/playfair-display.woff2")
+
 
 class DashboardMarkup(HTMLParser):
     def __init__(self):
@@ -59,6 +61,10 @@ class DashboardTests(unittest.TestCase):
         self.assertCountEqual(markup.assets, ["app.js", "style.css"])
         self.assertEqual(self.fetch("/style.css")[0], "text/css")
         self.assertIn(self.fetch("/app.js")[0], ("application/javascript", "text/javascript"))
+        for path in FONTS:
+            with self.client.get(path) as response:
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.data.startswith(b"wOF2"))
         for path in ("/backend/app.py", "/.env", "/dashboard/index.html"):
             self.assertEqual(self.client.get(path).status_code, 404)
 
@@ -68,7 +74,7 @@ class DashboardTests(unittest.TestCase):
             {"headers": {"Origin": "https://foreign.invalid"}},
             {"base_url": "http://foreign.invalid"},
         )
-        for path in ("/", "/style.css", "/app.js"):
+        for path in ("/", "/style.css", "/app.js", *FONTS):
             for options in denied:
                 with self.subTest(path=path, options=options):
                     response = self.client.get(path, **options)
