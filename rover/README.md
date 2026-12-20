@@ -5,6 +5,7 @@ Software for the rover's Raspberry Pi 4B.
 - `motors.py` drives the BrickPi3 motors and reads the ultrasonic sensor.
 - `safety.py` decides whether the rover may move and runs the stop watchdog.
 - `vision.py` finds cows in camera images. It never moves the rover.
+- `following.py` chooses one cow and calculates wheel speeds. It never moves the rover.
 
 ## Cattle detection
 
