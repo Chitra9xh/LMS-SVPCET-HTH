@@ -1,9 +1,13 @@
 """Choose one cow and calculate wheel speeds to follow it.
 
-This module only calculates. It never commands the motors.
+This module only calculates. It never commands the motors. The safety controller
+uses it, so it must not need the camera or detection packages.
 """
 
-from vision import MAX_OBSERVATION_AGE_S, overlap
+from typing import NamedTuple
+
+# Counted from image capture, so it includes the detection time.
+MAX_OBSERVATION_AGE_S = 0.5
 
 # Starting points. Validate them on the rover.
 # Offsets run from -1 at the left image edge to 1 at the right edge.
@@ -17,8 +21,39 @@ MAX_SPEED = 0.5
 STEER_GAIN = 1.0
 
 
+class Detection(NamedTuple):
+    """One cow, as a box in image pixels."""
+
+    left: float
+    top: float
+    right: float
+    bottom: float
+    confidence: float
+
+
+class Observation(NamedTuple):
+    """The result for one image. No detections means that no cow was found."""
+
+    captured_at: float  # time.monotonic() seconds
+    finished_at: float
+    width: int
+    height: int
+    detections: tuple
+
+
 class NoTarget(Exception):
     """There is no single cow that can be followed with confidence."""
+
+
+def overlap(a, b):
+    """Return the intersection of two boxes divided by their union."""
+    width = min(a.right, b.right) - max(a.left, b.left)
+    height = min(a.bottom, b.bottom) - max(a.top, b.top)
+    if width <= 0 or height <= 0:
+        return 0.0
+    shared = width * height
+    areas = sum((c.right - c.left) * (c.bottom - c.top) for c in (a, b))
+    return shared / (areas - shared)
 
 
 def offset(cow, observation):

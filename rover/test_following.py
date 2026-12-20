@@ -3,8 +3,9 @@
 import unittest
 
 import following
-from following import NoTarget, TargetFollower
-from vision import MAX_OBSERVATION_AGE_S, Detection, Observation
+from following import (
+    MAX_OBSERVATION_AGE_S, Detection, NoTarget, Observation, TargetFollower,
+)
 
 
 def cow(centre, width=100, height=100):

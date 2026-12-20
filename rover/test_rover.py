@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 import motors
 import safety
+from following import MAX_OBSERVATION_AGE_S, Detection, Observation
 from motors import BrickPiHardware, FakeHardware, HardwareError
 from safety import RoverControl, StaleControl, UnsafeState
 
@@ -77,11 +78,16 @@ class ControlTest(unittest.TestCase):
         self.latch.write_text("clear")
         self.now = 1000.0
         self.hardware = FakeHardware()
+        self.seen = None
         self.control = self.restart()
 
     def restart(self, min_clearance_cm=40):
         control = RoverControl(
-            self.hardware, self.latch, min_clearance_cm, clock=lambda: self.now
+            self.hardware,
+            self.latch,
+            min_clearance_cm,
+            clock=lambda: self.now,
+            observe=lambda: self.seen,
         )
         control.check()
         return control
@@ -89,6 +95,15 @@ class ControlTest(unittest.TestCase):
     def drive(self, direction="forward", speed_pct=20):
         control_id = self.control.status()["control_id"]
         return self.control.manual(control_id, direction, speed_pct)["control_id"]
+
+    def see(self, *boxes):
+        """Set a new camera result. Each box is (centre x, width) in pixels."""
+        cows = [Detection(x - w / 2, 200, x + w / 2, 300, 0.9) for x, w in boxes]
+        self.seen = Observation(self.now, self.now, 640, 480, tuple(cows))
+
+    def follow(self):
+        control_id = self.control.status()["control_id"]
+        return self.control.follow(control_id)["control_id"]
 
     def assert_stopped(self, reason, mode="idle"):
         status = self.control.status()
@@ -181,6 +196,135 @@ class ControlTest(unittest.TestCase):
         with self.assertRaises(StaleControl):
             self.control.renew(control_id)
         self.assert_stopped("sensor_unavailable")
+
+    # Following
+
+    def test_follow_drives_straight_and_reports_the_target(self):
+        self.see((400, 100))
+        self.assertTrue(self.control.status()["camera_ready"])
+        self.follow()
+        self.assertEqual(self.hardware.power, (15, 15))
+        self.assertEqual(
+            self.control.status(),
+            {"mode": "follow", "moving": True, "obstacle_cm": 100.0,
+             "target_locked": True, "camera_ready": True, "stop_reason": None,
+             "control_id": None},
+        )
+
+    def test_follow_holds_still_near_the_cow(self):
+        self.see((320, 400))
+        self.follow()
+        self.assertEqual(self.hardware.power, (0, 0))
+        status = self.control.status()
+        self.assertEqual((status["mode"], status["moving"]), ("follow", False))
+
+    def test_follow_needs_one_clear_target_and_a_fresh_result(self):
+        with self.assertRaises(UnsafeState):
+            self.follow()
+        for boxes in ((), ((60, 100),), ((270, 100), (370, 100))):
+            self.see(*boxes)
+            with self.assertRaises(UnsafeState):
+                self.follow()
+        self.assert_stopped(None)
+        self.assertFalse(self.control.status()["target_locked"])
+
+    def test_follow_obeys_the_manual_movement_checks(self):
+        self.see((320, 100))
+        self.hardware.distance_cm = 39.9
+        self.control.check()
+        with self.assertRaises(UnsafeState):
+            self.follow()
+        self.hardware.distance_cm = 100.0
+        self.control = self.restart(None)
+        with self.assertRaises(UnsafeState):
+            self.follow()
+        with self.assertRaises(StaleControl):
+            self.control.follow("0" * 16)
+        self.control = self.restart()
+        self.control.emergency_stop()
+        with self.assertRaises(UnsafeState):
+            self.follow()
+        self.assert_stopped("emergency_stop", "emergency_stop")
+
+    def test_every_follow_failure_stops_without_resuming(self):
+        def no_camera():
+            self.seen = None
+
+        def obstacle():
+            self.hardware.distance_cm = 39.9
+
+        def no_sonar():
+            self.hardware.distance_cm = None
+
+        def motor_fault():
+            self.see((320, 250))
+            self.hardware.error = HardwareError("lost")
+
+        cases = (
+            (lambda: self.see(), "target_lost"),
+            (lambda: self.see((320, 100), (330, 100)), "target_lost"),
+            (lambda: self.see((500, 100)), "target_lost"),
+            (no_camera, "sensor_unavailable"),
+            (no_sonar, "sensor_unavailable"),
+            (obstacle, "obstacle"),
+            (motor_fault, "fault"),
+        )
+        for fail, reason in cases:
+            with self.subTest(reason=reason):
+                self.see((320, 100))
+                control_id = self.follow()
+                self.now += 0.1
+                fail()
+                self.control.check()
+                self.assert_stopped(reason)
+                self.hardware.distance_cm, self.hardware.error = 100.0, None
+                self.now += 0.1
+                self.see((320, 100))
+                self.control.check()
+                self.assert_stopped(reason)
+                with self.assertRaises(StaleControl):
+                    self.control.renew(control_id)
+
+    def test_new_camera_results_never_extend_a_follow_command(self):
+        self.see((320, 100))
+        self.follow()
+        for _ in range(4):
+            self.now += 0.12
+            self.see((320, 100))
+            self.control.check()
+        self.assertTrue(self.control.status()["moving"])
+        self.now += 0.03
+        self.see((320, 100))
+        self.control.check()
+        self.assert_stopped("watchdog")
+
+    def test_renewed_follow_tracks_until_the_operator_stops(self):
+        self.see((320, 100))
+        control_id = self.follow()
+        for _ in range(10):
+            self.now += 0.1
+            self.see((320, 100))
+            self.control.check()
+            control_id = self.control.renew(control_id)["control_id"]
+        self.assertEqual(self.hardware.power, (15, 15))
+        self.control.emergency_stop()
+        self.control.check()
+        self.assert_stopped("emergency_stop", "emergency_stop")
+
+    def test_motor_fault_while_following_stops(self):
+        self.see((320, 100))
+        self.follow()
+        self.see((320, 250))  # A closer cow needs a new motor command.
+        with patch.object(self.hardware, "set_power", side_effect=HardwareError):
+            self.control.check()
+        self.assert_stopped("fault")
+
+    def test_broken_camera_callback_stops_following(self):
+        self.see((320, 100))
+        self.follow()
+        with patch.object(self.control, "_observe", side_effect=RuntimeError):
+            self.control.check()
+            self.assert_stopped("sensor_unavailable")
 
     # Watchdog and identifiers
 
@@ -312,6 +456,29 @@ class ControlTest(unittest.TestCase):
         self.assertGreaterEqual(time.monotonic() - started, 0.45)
         self.assertLess(time.monotonic() - started, 0.7)
         self.assert_stopped("watchdog")
+
+    def test_frozen_camera_stops_a_renewed_follow(self):
+        captured_at = time.monotonic()
+
+        def observe():  # The camera froze after one image.
+            if time.monotonic() - captured_at <= MAX_OBSERVATION_AGE_S:
+                return result
+            return None
+
+        result = Observation(
+            captured_at, captured_at, 640, 480, (Detection(270, 200, 370, 300, 0.9),)
+        )
+        self.control = RoverControl(self.hardware, self.latch, 40, observe=observe)
+        self.addCleanup(self.control.close)
+        self.control.start()
+        time.sleep(0.1)
+        control_id = self.follow()
+        with self.assertRaises(StaleControl):
+            while time.monotonic() - captured_at < 2:
+                control_id = self.control.renew(control_id)["control_id"]
+                time.sleep(0.05)
+        self.assertLess(time.monotonic() - captured_at, MAX_OBSERVATION_AGE_S + 0.2)
+        self.assert_stopped("sensor_unavailable")
 
     def test_close_stops_movement_and_prevents_more(self):
         self.drive()

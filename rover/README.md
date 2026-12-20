@@ -73,9 +73,63 @@ COCO 2017 validation set, with a confidence limit of 0.4.
 **Speed and accuracy have not been measured on the Raspberry Pi or with the
 rover camera.** False cows do occur, so a detection alone is never a reason to move.
 
+## Following a cow
+
+There is no command or program that starts following yet. `RoverControl` in
+`safety.py` provides `follow()` for the network service that will call it:
+
+```python
+vision = Vision(CowDetector())
+vision.start()
+control = RoverControl(
+    BrickPiHardware(), latch_path, min_clearance_cm, observe=vision.observation
+)
+control.start()
+```
+
+Following starts only on an explicit command, with exactly one cow clearly
+nearest the image centre. The operator must renew it within 500 ms, like any
+movement. It ends, and the motors stop, when:
+
+- the cow is missing from one processed image, is unclear or leaves the centre
+- the camera or detector fails, or the last result is more than 0.5 s old
+- the ultrasonic reading is missing, stale or below the clearance limit
+- the operator stops or does not renew, or the motors report a fault
+
+It never starts again by itself or switches to another cow. A new command is
+required after every stop. An emergency stop stays latched until reset.
+
+### Settings
+
+| Setting | Initial value | Meaning |
+| --- | --- | --- |
+| `min_clearance_cm` | None | Measured stopping clearance. Nothing moves without it |
+| `max_follow_steer` | 0 | Steering while following. At 0 the rover only drives straight |
+| `MAX_SPEED` | 0.5 | Highest following speed, as part of the 30% motor power limit |
+| `STOP_SIZE` | 0.6 | The rover waits when the cow fills this part of the image |
+| `MAX_OFFSET` | 0.4 | Allowed distance from the image centre, as part of half the width |
+
+The ultrasonic sensor only sees ahead. Reverse and turns on the spot are
+rejected, and curves stay off until their clearance has been tested.
+**None of these values has been tested on the rover.**
+
+### Before any ground test
+
+1. Run `python3 rover/motors.py` with the motors unpowered. Check the port,
+   direction and distance readings.
+2. Raise the wheels and keep a power cut within reach. Check that each wheel
+   turns the right way.
+3. With the wheels raised, cover the camera, block the sensor, hide the target
+   and stop renewing. The motors must stop every time and stay stopped.
+4. On clear ground, measure the stopping distance at the highest speed in use.
+   Set `min_clearance_cm` above it with a margin.
+5. Use a printed cow picture or model first. Keep people and animals out of the
+   path. Do not test near live animals until the chassis has passed these steps.
+
 ## Test without hardware
 
-The tests need NumPy, but no camera, BrickPi3 or model:
+The tests need NumPy, but no camera, BrickPi3 or model. `safety.py` itself does
+not use NumPy:
 
 ```sh
 python -m unittest discover -s rover -v

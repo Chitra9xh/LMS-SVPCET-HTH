@@ -9,9 +9,10 @@ import threading
 import time
 from pathlib import Path
 from statistics import median
-from typing import NamedTuple
 
 import numpy as np
+
+from following import MAX_OBSERVATION_AGE_S, Detection, Observation, overlap
 
 log = logging.getLogger(__name__)
 
@@ -26,28 +27,6 @@ MAX_OVERLAP = 0.5
 FRAME_SIZE = (640, 480)
 CAMERA_TIMEOUT_S = 1.0
 CAMERA_RETRY_S = 2.0
-# Counted from image capture, so it includes the detection time.
-MAX_OBSERVATION_AGE_S = 0.5
-
-
-class Detection(NamedTuple):
-    """One cow, as a box in image pixels."""
-
-    left: float
-    top: float
-    right: float
-    bottom: float
-    confidence: float
-
-
-class Observation(NamedTuple):
-    """The result for one image. No detections means that no cow was found."""
-
-    captured_at: float  # time.monotonic() seconds
-    finished_at: float
-    width: int
-    height: int
-    detections: tuple
 
 
 class PiCamera:
@@ -154,17 +133,6 @@ def find_cows(output, scale, left, top, width, height):
         ):
             found.append(cow)
     return tuple(found)
-
-
-def overlap(a, b):
-    """Return the intersection of two boxes divided by their union."""
-    width = min(a.right, b.right) - max(a.left, b.left)
-    height = min(a.bottom, b.bottom) - max(a.top, b.top)
-    if width <= 0 or height <= 0:
-        return 0.0
-    shared = width * height
-    areas = sum((c.right - c.left) * (c.bottom - c.top) for c in (a, b))
-    return shared / (areas - shared)
 
 
 class Vision:
