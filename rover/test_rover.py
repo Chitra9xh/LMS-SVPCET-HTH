@@ -314,6 +314,7 @@ class ControlTest(unittest.TestCase):
     def test_motor_fault_while_following_stops(self):
         self.see((320, 100))
         self.follow()
+        self.now += 0.1
         self.see((320, 250))  # A closer cow needs a new motor command.
         with patch.object(self.hardware, "set_power", side_effect=HardwareError):
             self.control.check()
