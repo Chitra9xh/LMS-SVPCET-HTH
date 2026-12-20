@@ -309,6 +309,19 @@ def create_app():
             return problem
         return jsonify(items=store.devices())
 
+    @app.get("/api/alerts")
+    def alerts():
+        problem = query_error("device_id", "state", "limit")
+        if problem is not None:
+            return problem
+        args = request.args
+        if args.get("state") not in (None, "active", "resolved"):
+            return error(422, "validation_error", "Expected active or resolved.", "state")
+        limit = args.get("limit", "50").lstrip("0")
+        if not re.fullmatch(r"[1-9][0-9]{0,2}", limit) or int(limit) > 100:
+            return error(422, "validation_error", "Limit must be 1 to 100.", "limit")
+        return jsonify(items=store.alerts(args.get("device_id"), args.get("state"), int(limit)))
+
     @app.get("/api/readings/latest")
     def latest():
         problem = query_error("device_id")

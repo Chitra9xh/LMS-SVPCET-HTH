@@ -76,6 +76,21 @@ const roverPanel = document.querySelector("#rover-panel");
 const roverPicker = document.querySelector("#rover-picker");
 const number = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 });
 const historyLimit = 500;
+const alertPanel = document.querySelector("#alerts-panel");
+const alertDevice = document.querySelector("#alert-device");
+const alertButtons = document.querySelectorAll("#alert-states button");
+const alertTypes = {
+  elevated_contact_temp: ["Elevated contact temperature", "temperature"],
+  unusual_heart_rate: ["Unusual heart rate", "heart"],
+  low_activity: ["Low activity", "activity"],
+  high_activity: ["High activity", "activity"],
+  device_offline: ["Device offline", "bell"],
+  heat_stress: ["Barn heat stress", "temperature"],
+};
+let alertState = "active";
+let activeAlerts = null;
+let filteredAlerts = null;
+let alertFailed = false;
 
 let devices = null;
 let latest = [];
@@ -92,11 +107,14 @@ let inspectedTime = null;
 let source = "all";
 let stale = false;
 
-function showIdentity(container, device) {
+function showSource(container, device) {
   const origin = container.querySelector(".source");
   origin.textContent = device.source === "hardware" ? "Hardware" : "Simulation";
   origin.classList.toggle("simulation", device.source === "simulation");
+}
 
+function showIdentity(container, device) {
+  showSource(container, device);
   const status = container.querySelector(".status");
   status.textContent = stale || device.online === null ? "Unknown" : device.online ? "Online" : "Offline";
   status.classList.toggle("online", !stale && device.online);
@@ -124,16 +142,16 @@ function render() {
     else link.removeAttribute("aria-current");
   }
 
-  const title = view === "overview" ? "Farm overview" : current.textContent;
+  const title = view === "overview" ? "Farm overview" : view === "alerts" ? "Alerts" : current.textContent;
   document.querySelector("h1").textContent = title;
   document.title = title + " · Livestock Monitor";
   summary.hidden = view !== "overview";
   registry.hidden = view === "alerts";
-  document.querySelector("#actions").hidden = registry.hidden;
-  document.querySelector("#alerts-panel").hidden = !registry.hidden;
+  alertPanel.hidden = !registry.hidden;
   warning.hidden = !stale || registry.hidden;
   renderReadings(types[view]);
   renderRover(view === "rover");
+  renderAlerts();
   if (registry.hidden) return;
 
   if (!summary.hidden) renderSummary();
@@ -219,7 +237,7 @@ function buildMetrics(fields) {
 function updatePicker(picker, group) {
   if (group.length === picker.length && group.every((d, i) => d.device_id === picker.options[i].value)) return;
   const previous = picker.value;
-  picker.replaceChildren(...group.map(d => new Option(d.device_id, d.device_id)));
+  picker.replaceChildren(...group.map(d => new Option(d.device_id || "All devices", d.device_id)));
   if (group.some(d => d.device_id === previous)) picker.value = previous;
 }
 
@@ -438,6 +456,115 @@ async function loadHistory(key) {
   renderHistory();
 }
 
+function eventRow(item) {
+  const row = document.querySelector("#event").content.firstElementChild.cloneNode(true);
+  const [title, icon] = Object.hasOwn(alertTypes, item.kind) ? alertTypes[item.kind] : [item.kind, "bell"];
+  row.classList.add(item.state);
+  row.querySelector("use").setAttribute("href", "#" + icon);
+  row.querySelector("h3").textContent = title;
+  row.querySelector(".status").textContent = item.state === "active" ? "Active" : "Resolved";
+  showSource(row, item);
+  row.querySelector(".identity").textContent = [item.device_id, item.animal_id].filter(Boolean).join(" · ");
+  row.querySelector("p").textContent = item.message;
+  for (const [label, stamp] of [["Opened", item.opened_at], ["Resolved", item.resolved_at]]) {
+    if (!stamp) continue;
+    const time = document.createElement("time");
+    time.dateTime = stamp;
+    time.textContent = label + " " + lastSeen.format(new Date(stamp));
+    row.querySelector(".event-times").append(time);
+  }
+  return row;
+}
+
+function barnCondition(device) {
+  const card = document.querySelector("#condition").content.firstElementChild.cloneNode(true);
+  const row = latest.find(item => matchesDevice(item, device));
+  const t = measurement(row, "temperature_c");
+  const rh = measurement(row, "humidity_pct");
+  const available = !stale && device.online && t !== null && rh !== null;
+  const heat = activeAlerts?.some(a => matchesDevice(a, device) && a.kind === "heat_stress");
+  showSource(card, device);
+  card.querySelector("b").textContent = device.device_id;
+  const value = card.querySelector("strong");
+  const label = card.querySelector(".heat span");
+  value.textContent = "THI —";
+  label.textContent = stale ? "Stale" : device.online ? "Unavailable" : "Offline";
+  if (available) {
+    // Display only. Risk and hysteresis decisions come from the server.
+    const thi = 1.8 * t + 32 - (0.55 - 0.0055 * rh) * (1.8 * t - 26);
+    if (Number.isFinite(thi)) value.textContent = "THI " + thi.toFixed(1);
+    const known = Number.isFinite(thi) && activeAlerts && !alertFailed && (heat || activeAlerts.length < 100);
+    label.textContent = known ? (heat ? "Heat warning" : "No warning") : "Risk unknown";
+    card.classList.toggle("hot", Boolean(known && heat));
+    card.querySelector("p").textContent = number.format(t) + " °C  ·  " + number.format(rh) + "% humidity";
+  }
+  if (row) {
+    const time = card.querySelector("time");
+    time.dateTime = row.received_at;
+    time.textContent = "Reported " + lastSeen.format(new Date(row.received_at));
+  }
+  return card;
+}
+
+function renderAlerts() {
+  const failed = alertFailed || stale;
+  const badge = document.querySelector("#alert-count");
+  badge.hidden = !failed && !activeAlerts?.length;
+  badge.textContent = failed ? "!" : activeAlerts?.length === 100 ? "100+" : activeAlerts?.length ?? "";
+  badge.title = failed ? "Alerts unavailable" : "Active alerts";
+  updated.hidden = !alertPanel.hidden && failed;
+  if (alertPanel.hidden) return;
+  updatePicker(alertDevice, [{ device_id: "" }, ...(devices || [])]);
+  for (const button of alertButtons) button.setAttribute("aria-pressed", button.value === alertState);
+  const items = alertState === "active" && !alertDevice.value ? activeAlerts : filteredAlerts;
+  const problem = document.querySelector("#alert-warning");
+  problem.hidden = !failed;
+  problem.textContent = items
+    ? "Alert refresh failed. Showing last known alerts. Retrying automatically."
+    : "Alerts unavailable. Retrying automatically.";
+  document.querySelector("#events").replaceChildren(...(items || []).map(eventRow));
+  document.querySelector("#alert-limit").hidden = items?.length !== 100;
+  const empty = document.querySelector("#alert-empty");
+  empty.hidden = Boolean(items?.length) || failed;
+  empty.querySelector("h3").textContent = items ? "No " + alertState + " alerts" : "Loading alerts…";
+  const barns = devices?.filter(d => d.kind === "barn") || [];
+  const conditions = document.querySelector("#conditions");
+  conditions.replaceChildren(...barns.map(barnCondition));
+  if (!barns.length) conditions.textContent = stale ? "Unavailable" : devices ? "No barn reports yet" : "Loading…";
+}
+
+async function fetchAlerts(state, deviceId = "") {
+  const params = new URLSearchParams({ state, limit: 100 });
+  if (deviceId) params.set("device_id", deviceId);
+  const { items } = await getJSON("/api/alerts?" + params);
+  if (!Array.isArray(items) || !items.every(a => a && a.state === state &&
+      Number.isSafeInteger(a.id) && a.id > 0 && typeof a.device_id === "string" &&
+      (!deviceId || deviceId === a.device_id) && ["simulation", "hardware"].includes(a.source) &&
+      (a.animal_id === null || typeof a.animal_id === "string") &&
+      typeof a.message === "string" && typeof a.kind === "string" &&
+      Number.isFinite(Date.parse(a.opened_at)) &&
+      (state === "active" ? a.resolved_at === null : Number.isFinite(Date.parse(a.resolved_at))))) {
+    throw new Error("Invalid alert list");
+  }
+  return items;
+}
+
+async function loadAlerts() {
+  try {
+    activeAlerts = await fetchAlerts("active");
+    const state = alertState;
+    const device = alertDevice.value;
+    if (!alertPanel.hidden && (state !== "active" || device)) {
+      const items = await fetchAlerts(state, device);
+      if (state === alertState && device === alertDevice.value) filteredAlerts = items;
+    }
+    alertFailed = false;
+  } catch {
+    alertFailed = true;
+  }
+  renderAlerts();
+}
+
 // A single request sequence owns both scheduled and operator-initiated updates.
 async function poll(detailOnly = false) {
   if (busy) return;
@@ -445,6 +572,7 @@ async function poll(detailOnly = false) {
   refresh.disabled = true;
   try {
     if (!detailOnly) await loadSnapshot();
+    if (!stale && (!detailOnly || !alertPanel.hidden)) await loadAlerts();
     while (!stale && (historyKey || roverDevice)) {
       const requested = historyKey || roverDevice;
       if (roverDevice) await loadRover(roverDevice);
@@ -459,13 +587,25 @@ async function poll(detailOnly = false) {
 
 function changeSelection() {
   render();
-  if (historyKey || roverDevice) poll(true);
+  if (historyKey || roverDevice || !alertPanel.hidden) poll(true);
 }
 
 window.addEventListener("hashchange", () => {
   source = "all";
+  filteredAlerts = null;
   changeSelection();
 });
+function changeAlertFilter() {
+  filteredAlerts = null;
+  changeSelection();
+}
+alertDevice.addEventListener("change", changeAlertFilter);
+for (const button of alertButtons) {
+  button.addEventListener("click", () => {
+    alertState = button.value;
+    changeAlertFilter();
+  });
+}
 for (const filter of filters) {
   filter.addEventListener("click", () => {
     source = filter.value;

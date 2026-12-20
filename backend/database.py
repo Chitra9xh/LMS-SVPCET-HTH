@@ -1,9 +1,13 @@
 """Durable telemetry history and per-process device state."""
 
+import json
 import sqlite3
 import time
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 from weakref import finalize
+
+from backend.anomaly import HEALTH_MESSAGES, HealthDetector, HeatThresholds, offline_changes
 
 
 SCHEMA = """
@@ -43,6 +47,22 @@ CREATE TABLE IF NOT EXISTS barn_readings (
 );
 CREATE INDEX IF NOT EXISTS barn_device_time
     ON barn_readings(device_id, received_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS alerts (
+    id            INTEGER PRIMARY KEY,
+    device_id     TEXT NOT NULL REFERENCES devices(device_id),
+    source        TEXT NOT NULL CHECK (source IN ('hardware', 'simulation')),
+    animal_id     TEXT,
+    kind          TEXT NOT NULL,
+    message       TEXT NOT NULL,
+    opened_at     TEXT NOT NULL,
+    resolved_at   TEXT CHECK (resolved_at >= opened_at),
+    baseline_json TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS alerts_open
+    ON alerts(device_id, source, kind, coalesce(animal_id, '')) WHERE resolved_at IS NULL;
+CREATE INDEX IF NOT EXISTS alerts_time ON alerts(opened_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS alerts_device_time ON alerts(device_id, opened_at DESC, id DESC);
 COMMIT;
 """
 
@@ -88,6 +108,30 @@ SELECT_READING = {
     """,
 }
 REPORT_SECONDS = {"band": 2, "barn": 5, "rover": 1}
+HEALTH_COOLDOWN_S = 30
+SELECT_ALERT = """
+    SELECT id, device_id, source, animal_id, kind, message, opened_at, resolved_at,
+           CASE WHEN resolved_at IS NULL THEN 'active' ELSE 'resolved' END AS state
+    FROM alerts
+"""
+
+
+def _open(db, device, kind, message, stamp, animal=None, baseline=None):
+    inserted = db.execute("""
+        INSERT INTO alerts (device_id, source, animal_id, kind, message, opened_at, baseline_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+    """, (device["device_id"], device["source"], animal, kind, message, stamp, baseline))
+    if inserted.rowcount != 1:
+        raise sqlite3.DatabaseError("Alert was not inserted")
+
+
+def _resolve(db, alert_id, stamp):
+    updated = db.execute("""
+        UPDATE alerts SET resolved_at = max(opened_at, ?), baseline_json = NULL
+        WHERE id = ? AND resolved_at IS NULL
+    """, (stamp, alert_id))
+    if updated.rowcount != 1:
+        raise sqlite3.DatabaseError("Alert was not resolved")
 
 
 class UnknownDevice(Exception):
@@ -107,6 +151,29 @@ class TelemetryStore:
         self._lock = Lock()
         self.last_seen = {}
         self.rover_status = {}
+        self.health = HealthDetector()
+        self.heat = HeatThresholds()
+        self._cooldowns = {}
+
+    def _restore_health(self, db):
+        # Only open health alerts need their reference samples. No live
+        # timestamps, filter streaks or online state carry over from disk.
+        now = datetime.now(timezone.utc)
+        tick = time.monotonic()
+        cutoff = (now - timedelta(seconds=HEALTH_COOLDOWN_S)).isoformat(
+            timespec="milliseconds"
+        ).replace("+00:00", "Z")
+        for row in db.execute("""
+            SELECT source, device_id, animal_id, kind, baseline_json, resolved_at
+            FROM alerts WHERE animal_id IS NOT NULL
+              AND (resolved_at IS NULL OR resolved_at > ?) ORDER BY id
+        """, (cutoff,)):
+            if row["resolved_at"] is None:
+                self.health.restore(row, json.loads(row["baseline_json"]))
+            else:
+                elapsed = (now - datetime.fromisoformat(row["resolved_at"])).total_seconds()
+                key = row["source"], row["device_id"], row["animal_id"], row["kind"]
+                self._cooldowns[key] = tick + HEALTH_COOLDOWN_S - max(0, elapsed)
 
     def _connection(self):
         if self._db is None:
@@ -115,6 +182,7 @@ class TelemetryStore:
             try:
                 db.execute("PRAGMA foreign_keys = ON")
                 db.executescript(SCHEMA)
+                self._restore_health(db)
             except sqlite3.Error:
                 db.close()
                 raise
@@ -129,6 +197,7 @@ class TelemetryStore:
                     # Check that a write can start without changing any device.
                     db.execute("BEGIN IMMEDIATE")
                     db.execute(SELECT_DEVICE + " LIMIT 1").fetchone()
+                    db.execute(SELECT_ALERT + " LIMIT 0")
                     for query in SELECT_READING.values():
                         db.execute(query + " LIMIT 0", ("",))
             except sqlite3.Error:
@@ -142,26 +211,81 @@ class TelemetryStore:
             # An older request can finish parsing after a newer one from this device.
             previous = self.last_seen.get(device_id)
             latest = previous is None or received_tick >= previous
+            pending = self.health
+            resolved = []
             with self._connection() as db:
                 if latest and db.execute(REGISTER, values).rowcount != 1:
                     raise sqlite3.DatabaseError("Device registration failed")
                 if kind != "rover" and db.execute(INSERT_READING[kind], values).rowcount != 1:
                     raise sqlite3.DatabaseError("Reading was not inserted")
+                if latest:
+                    active = {
+                        (row["kind"], row["animal_id"]): row["id"]
+                        for row in db.execute("""
+                            SELECT id, kind, animal_id FROM alerts
+                            WHERE device_id = ? AND source = ? AND resolved_at IS NULL
+                        """, (device_id, report["source"]))
+                    }
+                    offline = active.get(("device_offline", None))
+                    if offline and time.monotonic() < received_tick + self._lifetime(values):
+                        _resolve(db, offline, received_at)
+                    if kind == "band":
+                        pending = self.health.staged(report)
+                        resolved = self._band_alerts(db, pending, values, active, received_tick)
+                    elif kind == "barn":
+                        self._heat_alert(db, values, active.get(("heat_stress", None)))
 
             # The transaction has committed. Never restore freshness from disk.
             if latest:
+                self.health = pending
+                for key in resolved:
+                    self._cooldowns[key] = received_tick + HEALTH_COOLDOWN_S
                 self.last_seen[device_id] = received_tick
                 if kind == "rover":
                     self.rover_status[device_id] = (received_at, report.copy())
 
-    def _online(self, device, now):
-        seen = self.last_seen.get(device["device_id"])
-        if seen is None:
-            return False
+    def _band_alerts(self, db, pending, values, active, tick):
+        animal = values["animal_id"]
+        results = pending.evaluate(values, tick, fresh_for=self._lifetime(values))
+        resolved = []
+        for kind, abnormal in results.items():
+            key = values["source"], values["device_id"], animal, kind
+            current = active.get((kind, animal))
+            if current and not abnormal:
+                _resolve(db, current, values["received_at"])
+                resolved.append(key)
+            elif abnormal and not current and tick >= self._cooldowns.get(key, 0):
+                baseline = json.dumps(pending.baseline(values, kind), allow_nan=False)
+                _open(db, values, kind, HEALTH_MESSAGES[kind], values["received_at"], animal, baseline)
+        return resolved
+
+    def _heat_alert(self, db, values, current):
+        station = values["source"], values["device_id"]
+        reading = self.heat.evaluate(values, {station} if current else set())
+        if reading is None:
+            return
+        if not reading.active:
+            if current:
+                _resolve(db, current, values["received_at"])
+            return
+        risk = f"{reading.risk.capitalize()} heat risk" if reading.risk else "Waiting for cooling"
+        message = f"{risk} · Last measured THI {reading.thi:.1f}."
+        if current:
+            updated = db.execute("UPDATE alerts SET message = ? WHERE id = ?", (message, current))
+            if updated.rowcount != 1:
+                raise sqlite3.DatabaseError("Heat warning was not updated")
+        else:
+            _open(db, values, "heat_stress", message, values["received_at"])
+
+    def _lifetime(self, device):
         interval = REPORT_SECONDS[device["kind"]]
         if device["source"] == "simulation":
             interval = self.simulator_interval
-        return now < seen + 3 * interval
+        return 3 * interval
+
+    def _online(self, device, now):
+        seen = self.last_seen.get(device["device_id"])
+        return seen is not None and now < seen + self._lifetime(device)
 
     @staticmethod
     def _device(db, device_id, kinds):
@@ -172,11 +296,51 @@ class TelemetryStore:
             raise WrongDeviceKind
         return row
 
+    def _snapshot(self, db):
+        now = time.monotonic()
+        rows = db.execute(SELECT_DEVICE + " ORDER BY device_id")
+        return [dict(row, online=self._online(row, now)) for row in rows]
+
     def devices(self):
         with self._lock:
-            rows = self._connection().execute(SELECT_DEVICE + " ORDER BY device_id")
-            now = time.monotonic()
-            return [dict(row, online=self._online(row, now)) for row in rows]
+            return self._snapshot(self._connection())
+
+    def _reconcile(self, db):
+        # Called under the store lock. Never re-enter devices() from here.
+        devices = self._snapshot(db)
+        offline = {(row["source"], row["device_id"]): row["id"] for row in db.execute("""
+            SELECT id, source, device_id FROM alerts
+            WHERE kind = 'device_offline' AND resolved_at IS NULL
+        """)}
+        changes = offline_changes(devices, set(offline))
+        if not changes:
+            return
+        stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        for device in devices:
+            key = device["source"], device["device_id"]
+            if key not in changes:
+                continue
+            if changes[key]:
+                message = f"{device['kind'].capitalize()} has stopped reporting."
+                _open(db, device, "device_offline", message, stamp)
+            else:
+                _resolve(db, offline[key], stamp)
+
+    def alerts(self, device_id=None, state=None, limit=50):
+        with self._lock, self._connection() as db:
+            filters, params = [], []
+            if device_id is not None:
+                self._device(db, device_id, REPORT_SECONDS)
+                filters.append("device_id = ?")
+                params.append(device_id)
+            if state is not None:
+                filters.append("resolved_at IS NULL" if state == "active" else "resolved_at IS NOT NULL")
+            self._reconcile(db)
+            query = SELECT_ALERT
+            if filters:
+                query += " WHERE " + " AND ".join(filters)
+            query += " ORDER BY opened_at DESC, id DESC LIMIT ?"
+            return [dict(row) for row in db.execute(query, [*params, limit])]
 
     def rover(self, device_id):
         with self._lock:

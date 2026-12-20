@@ -13,6 +13,8 @@
   --selected: #f0f8f3;
   --border: #dee5e1;
   --divider: #e6ebe7;
+  --attention: #98410d;
+  --notice: #fff0db;
   font: 15px/1.5 system-ui, sans-serif;
   color: var(--ink);
   background: var(--page);
@@ -33,6 +35,8 @@
   --selected: #1d3b32;
   --border: #304440;
   --divider: #293c39;
+  --attention: #ffc280;
+  --notice: #402f1f;
 }
 
 * { box-sizing: border-box; }
@@ -159,16 +163,16 @@ main { padding-block: 36px 56px; }
   color: var(--muted);
   border-radius: 12px;
 }
-#sources { gap: 2px; background: var(--inset); padding: 4px; border-radius: 10px; }
-#sources button {
+#sources, #alert-states { display: flex; gap: 2px; background: var(--inset); padding: 4px; border-radius: 10px; }
+:is(#sources, #alert-states) button {
   font-size: 13px;
   font-weight: 550;
   color: var(--muted);
   padding: 5px 15px;
   border-radius: 7px;
 }
-#sources button:hover { color: var(--green); }
-#sources [aria-pressed="true"] {
+:is(#sources, #alert-states) button:hover { color: var(--green); }
+:is(#sources, #alert-states) [aria-pressed="true"] {
   color: var(--green);
   background: var(--surface);
   box-shadow: 0 1px 4px #17322824;
@@ -233,7 +237,7 @@ time { color: var(--muted); font-variant-numeric: tabular-nums; }
   .arrow { display: none; }
   .scene { width: 36%; max-width: 118px; }
   .toolbar { padding: 15px; gap: 12px; flex-direction: column; align-items: stretch; }
-  #sources button { flex: 1; padding: 7px 3px; }
+  :is(#sources, #alert-states) button { flex: 1; padding: 7px 3px; }
   .empty { padding-block: 28px; }
   thead { display: none; }
   table, tbody, tbody th { display: block; }
@@ -252,6 +256,81 @@ time { color: var(--muted); font-variant-numeric: tabular-nums; }
   .card small { display: flex; margin-top: 4px; }
   h1 { font-size: 22px; }
   nav a { font-size: 10px; }
+}
+
+nav a[href="#alerts"] { position: relative; }
+#alert-count {
+  padding: 1px 6px;
+  font-size: 12px;
+  font-weight: 700;
+  border-radius: 12px;
+  background: var(--notice);
+  color: var(--attention);
+}
+#alerts-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(300px, 30%);
+  align-items: start;
+  gap: 22px;
+}
+#alert-warning, #alert-limit, .alert-note {
+  padding: 15px 22px;
+  font-size: 13px;
+  color: var(--muted);
+  background: var(--subtle);
+  border-top: 1px solid var(--divider);
+}
+#alert-warning { background: var(--notice); color: var(--attention); }
+.event {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 16px;
+  padding: 21px 24px;
+  border-top: 1px solid var(--divider);
+}
+.event > svg {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  padding: 10px;
+  color: var(--green);
+  background: var(--selected);
+}
+.event.active > svg, .condition.hot .heat span { background: var(--notice); color: var(--attention); }
+.event .status { color: var(--online); }
+.event .status::before { background: currentColor; }
+.event.active .status { color: var(--attention); }
+.event-title, .event-subject, .event-times, #barn-title, .heat {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.event-title, .heat { justify-content: space-between; }
+.event-subject { font-size: 14px; overflow-wrap: anywhere; }
+.event .event-subject { margin-top: 7px; }
+.event p, .condition p { margin-top: 10px; font-size: 14px; }
+.event-times { margin-top: 9px; gap: 3px 18px; }
+.event-times, .condition time { font-size: 12px; }
+#barn-title { padding: 23px 22px 0; }
+#barn-title svg { color: var(--green); }
+#conditions { padding: 0 22px 20px; margin-top: 16px; color: var(--muted); font-size: 14px; }
+.condition { color: var(--ink); }
+.condition + .condition { margin-top: 18px; border-top: 1px solid var(--divider); padding-top: 18px; }
+.heat { margin-top: 14px; }
+.heat strong { font-size: 26px; letter-spacing: -.9px; font-weight: 650; }
+.heat span { border-radius: 6px; padding: 4px 8px; background: var(--inset); font-size: 13px; font-weight: 550; }
+.condition time { display: block; margin-top: 5px; }
+@media (max-width: 900px) {
+  #alerts-panel { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+}
+@media (max-width: 760px) {
+  #alert-count { position: absolute; top: 0; left: 68%; font-size: 10px; padding: 0 4px; }
+  .event { padding: 16px; gap: 10px; }
+  .event > svg { width: 32px; height: 32px; padding: 7px; }
+  .event h3 { font-size: 16px; }
+  #barn-title { padding: 16px 16px 0; }
+  #conditions { padding: 0 16px 16px; }
 }
 
 #updated.connected::before {
