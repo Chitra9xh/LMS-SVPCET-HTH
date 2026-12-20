@@ -8,7 +8,7 @@ can supply readings without physical devices.
 Start with the [four-device architecture](docs/ARCHITECTURE.md) and the
 [HTTP API contract](docs/API_CONTRACT.md). The contract covers telemetry,
 dashboard queries, rover commands and failure handling. The Flask backend
-accepts band, barn and rover reports. It stores sensor history in SQLite
+accepts band, barn and rover reports. It stores sensor and alert history in SQLite
 and keeps the latest rover status in memory.
 
 ## Local configuration
@@ -51,7 +51,7 @@ reports. No hardware is required.
   use `--host 0.0.0.0` on the isolated test laptop. Keep debug mode off.
   Only health and authenticated telemetry are available over the LAN.
   Query devices, latest readings, [history](docs/API_CONTRACT.md#get-apireadingshistory)
-  and rover status on the laptop via `127.0.0.1`.
+  alerts and rover status on the laptop via `127.0.0.1`.
 - Run one Flask process. It creates `LMS_DB_PATH` (default `livestock.sqlite3`)
   at startup. A restart preserves devices and readings, clears rover status
   and marks all devices offline until they report again.
@@ -81,10 +81,53 @@ remembers your choice across visits when local storage is available.
   historical. Camera readiness comes from the report and does not supply a
   video feed. Camera forwarding and commands are unavailable for both sources.
   **The dashboard cannot move or stop a rover, even in an emergency.**
-- **Alerts** is unavailable. The dashboard does not generate alerts.
+- **Alerts** shows active or resolved events, device and animal IDs, sources,
+  timestamps and barn conditions. Filter by device to narrow the latest 100
+  matches. The navigation badge counts active alerts across devices (100+
+  at the API limit). A failed refresh marks the previous results as stale.
 
 The test command above covers dashboard access, local assets, disabled
-controls and simulator compatibility with Flask.
+controls, alert handling and simulator compatibility with Flask.
+
+## Review experimental alerts
+
+Run Flask and the [simulator](#run-the-virtual-simulator) with the same interval.
+Try `python simulator/simulate.py --scenario high-temperature --duration 60`,
+then run the normal scenario with the same seed to see recovery. Start with
+stable readings. A condition present throughout warm-up can become the baseline.
+These short demonstration settings have no clinical validation.
+
+| Rule | Default |
+| --- | --- |
+| Contact temperature | Rise of at least 1.5 °C above the probe's baseline. Check fit and surroundings before interpreting it. |
+| Heart rate | Change of at least 20 bpm in either direction. Only good pulse signals count. |
+| Activity | At most half or at least twice the usual level, with a minimum change of 0.02 g to avoid tiny changes at rest. Zero is valid. |
+| Barn heat risk | Mild at THI 72, moderate at 79, severe at 89. An active warning clears below 70. |
+
+Configure `HealthConfig` and `HeatThresholds` in [anomaly.py](backend/anomaly.py).
+Each source, band, animal and measurement has a separate history. After ten
+valid samples, compare a five-sample median to up to 31 ordinary samples.
+The current reading and median must agree for three consecutive decisions
+to signal a change or recovery. Abnormal samples stay out of the baseline.
+With two fresh peers from the same source, temperature and pulse changes
+must differ from the median peer change by at least half the individual
+threshold in the same direction. Shared shifts are inconclusive.
+
+Flask evaluates each new reading in the same transaction as its alerts.
+Open health alerts retain their reference samples across restarts. Other
+baselines warm up again. A resolved health rule waits 30 seconds before it
+can reopen for the same identity (`HEALTH_COOLDOWN_S` in the store).
+Heat and connectivity use their own thresholds and can recur immediately.
+Missing data cannot resolve a measurement alert. THI needs air temperature
+and relative humidity from the same report. Even a normal simulated barn
+may cross a heat threshold.
+
+The dashboard polls [GET /api/alerts](docs/API_CONTRACT.md#get-apialerts)
+every two seconds. Each request checks all registered devices, even when
+every sender is silent. Detection requires a running server and a poll
+during the outage. A fresh accepted report, including a null-only report,
+clears that device's offline alert. After restart, registered devices stay
+offline until they report again.
 
 ## Run the virtual simulator
 
@@ -225,3 +268,19 @@ Simulator implementation references
   [requests and redirect handlers](https://docs.python.org/3/library/urllib.request.html)
   and [HTTP errors](https://docs.python.org/3/library/urllib.error.html)
   for authenticated reports with redirects disabled.
+
+Alert implementation references
+
+- Python [median](https://docs.python.org/3/library/statistics.html#statistics.median),
+  [bounded deques](https://docs.python.org/3/library/collections.html#collections.deque),
+  [ISO timestamps](https://docs.python.org/3/library/datetime.html#datetime.datetime.fromisoformat)
+  and [SQLite unique partial indexes](https://sqlite.org/partialindex.html)
+  for filtering, restart handling and one active event per identity and rule.
+- [Surface temperature limitations](https://www.frontiersin.org/journals/veterinary-science/articles/10.3389/fvets.2023.1162708/full),
+  [heart rate during routine activity](https://pubmed.ncbi.nlm.nih.gov/31005321/)
+  and [individual activity patterns](https://pubmed.ncbi.nlm.nih.gov/28318584/)
+  inform the use of personal baselines. The numeric changes above are prototype settings.
+- [DairyNZ THI calculation](https://www.dairynz.co.nz/media/de3pp4xx/technote-21_web.pdf#page=3),
+  [MANAGE livestock heat bands](https://www.manage.gov.in/publications/eBooks/Climate%20Resilient%20Animal%20Husbandry.pdf#page=114)
+  and [UF/IFAS heat stress guidance](https://ask.ifas.ufl.edu/publication/AN356)
+  describe the index and variation in risk thresholds.

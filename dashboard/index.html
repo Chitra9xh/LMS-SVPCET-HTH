@@ -82,7 +82,7 @@
         <a href="#livestock"><svg><use href="#cow"/></svg>Livestock</a>
         <a href="#environment"><svg><use href="#leaf"/></svg>Environment</a>
         <a href="#rover"><svg><use href="#robot"/></svg>Rover</a>
-        <a href="#alerts"><svg><use href="#bell"/></svg>Alerts</a>
+        <a href="#alerts"><svg><use href="#bell"/></svg>Alerts<span id="alert-count" hidden></span></a>
       </nav>
       <div class="utilities">
         <span class="local">
@@ -331,14 +331,53 @@
       </div>
     </section>
 
-    <section id="alerts-panel" class="panel empty" hidden>
-      <svg><use href="#bell"/></svg>
-      <h2>Alerts unavailable</h2>
-      <p>Health and environmental alerts are not enabled yet.</p>
+    <section id="alerts-panel" aria-label="Alerts and barn conditions" hidden>
+      <div class="panel">
+        <div class="toolbar">
+          <div id="alert-states" role="group" aria-label="Alert state">
+            <button value="active" aria-pressed="true">Active</button>
+            <button value="resolved" aria-pressed="false">Resolved</button>
+          </div>
+          <select id="alert-device" aria-label="Filter alerts by device">
+            <option value="">All devices</option>
+          </select>
+        </div>
+        <p id="alert-warning" role="alert" hidden></p>
+        <div id="events"></div>
+        <div id="alert-empty" class="empty" role="status">
+          <svg aria-hidden="true"><use href="#bell"/></svg>
+          <h3>Loading alerts…</h3>
+        </div>
+        <p id="alert-limit" hidden>Showing the 100 most recently opened matches.</p>
+      </div>
+      <aside class="panel" aria-labelledby="barn-title">
+        <h2 id="barn-title"><svg aria-hidden="true"><use href="#leaf"/></svg>Barn conditions</h2>
+        <div id="conditions"></div>
+        <p class="alert-note">The temperature-humidity index (THI) estimates heat risk. These experimental signals require review.</p>
+      </aside>
     </section>
     <noscript>Enable JavaScript to load device status.</noscript>
   </main>
 
+  <template id="event">
+    <article class="event">
+      <svg aria-hidden="true"><use/></svg>
+      <div>
+        <div class="event-title"><h3></h3><span class="status"></span></div>
+        <div class="event-subject"><span class="source"></span><span class="identity"></span></div>
+        <p></p>
+        <div class="event-times"></div>
+      </div>
+    </article>
+  </template>
+  <template id="condition">
+    <div class="condition">
+      <div class="event-subject"><b></b><span class="source"></span></div>
+      <div class="heat"><strong></strong><span></span></div>
+      <p></p>
+      <time></time>
+    </div>
+  </template>
   <template id="metric">
     <button>
       <span><svg><use/></svg><span class="name"></span></span>

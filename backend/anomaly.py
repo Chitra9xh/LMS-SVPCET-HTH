@@ -1,6 +1,7 @@
 """Experimental rules for accepted telemetry and device snapshots. No I/O."""
 
 from collections import deque
+from copy import copy, deepcopy
 from dataclasses import dataclass
 from math import isfinite
 from statistics import median
@@ -11,6 +12,12 @@ HEALTH_MESSAGES = {
     "unusual_heart_rate": "Experimental signal. Heart rate stayed outside this animal's usual range.",
     "low_activity": "Experimental signal. Activity stayed below this animal's baseline.",
     "high_activity": "Experimental signal. Activity stayed above this animal's baseline.",
+}
+HEALTH_FIELDS = {
+    "elevated_contact_temp": "contact_temp_c",
+    "unusual_heart_rate": "heart_rate_bpm",
+    "low_activity": "activity",
+    "high_activity": "activity",
 }
 
 
@@ -84,6 +91,29 @@ class HealthDetector:
         self.config = config
         self._signals = {}
         self._latest = {}
+
+    def staged(self, report):
+        """Isolate this band's mutable windows until the caller commits its write."""
+        pending = copy(self)
+        pending._latest = self._latest.copy()
+        pending._signals = self._signals.copy()
+        for field in ("contact_temp_c", "heart_rate_bpm", "activity"):
+            key = report["source"], report["device_id"], report["animal_id"], field
+            if key in self._signals:
+                pending._signals[key] = deepcopy(self._signals[key])
+        return pending
+
+    def baseline(self, report, kind):
+        key = report["source"], report["device_id"], report["animal_id"], HEALTH_FIELDS[kind]
+        return list(self._signals[key].baseline)
+
+    def restore(self, alert, samples):
+        """Keep an ongoing anomaly from becoming the new normal after restart."""
+        field = HEALTH_FIELDS[alert["kind"]]
+        key = alert["source"], alert["device_id"], alert["animal_id"], field
+        signal = _Signal(self.config)
+        signal.baseline.extend(samples)
+        self._signals[key] = signal
 
     def _herd_change(self, source, device, animal, field, tick, fresh_for):
         # Compare changes from personal baselines, so naturally different
