@@ -1,4 +1,4 @@
-"""Experimental changes in accepted band readings. No clinical diagnosis or I/O."""
+"""Experimental rules for accepted telemetry and device snapshots. No I/O."""
 
 from collections import deque
 from dataclasses import dataclass
@@ -180,3 +180,75 @@ class HealthDetector:
 
         self._latest[source, device] = animal, tick, changes
         return results
+
+
+def calculate_thi(temperature_c: float | None, humidity_pct: float | None) -> float | None:
+    """Compute THI from one barn report. Round only for display."""
+    if temperature_c is None or humidity_pct is None:
+        return None
+    scaled = 1.8 * temperature_c
+    index = (scaled + 32) - (0.55 - 0.0055 * humidity_pct) * (scaled - 26)
+    return index if isfinite(index) else None
+
+
+@dataclass(frozen=True)
+class HeatReading:
+    thi: float
+    risk: str | None  # Current band, independent of whether a warning is held.
+    active: bool
+
+
+@dataclass(frozen=True)
+class HeatThresholds:
+    """Experimental THI bands for the demo. These vary across herds and climates."""
+
+    clear: float = 70
+    mild: float = 72
+    moderate: float = 79
+    severe: float = 89
+
+    def __post_init__(self):
+        limits = self.clear, self.mild, self.moderate, self.severe
+        if any(type(x) not in (int, float) or not isfinite(x) for x in limits):
+            raise ValueError("THI thresholds must be finite numbers")
+        if not self.clear < self.mild < self.moderate < self.severe:
+            raise ValueError("THI thresholds must increase from clear through severe")
+
+    def evaluate(self, report: dict, active: set[tuple[str, str]]) -> HeatReading | None:
+        """Use the set of (source, device_id) pairs with active heat warnings.
+
+        Missing input gives no decision. A reading between clear and mild
+        preserves this station's previous state. Only a value below clear
+        ends an episode, even if the current risk band has already fallen.
+        """
+        index = calculate_thi(report["temperature_c"], report["humidity_pct"])
+        if index is None:
+            return None
+        if index >= self.severe:
+            risk = "severe"
+        elif index >= self.moderate:
+            risk = "moderate"
+        elif index >= self.mild:
+            risk = "mild"
+        else:
+            risk = None
+        station = report["source"], report["device_id"]
+        held = station in active and index >= self.clear
+        return HeatReading(index, risk, risk is not None or held)
+
+
+def offline_changes(devices, offline: set[tuple[str, str]]) -> dict[tuple[str, str], bool]:
+    """Compare a full TelemetryStore.devices() snapshot with known offline pairs.
+
+    True means newly offline, False means recovered. The store checks all
+    registered devices against one monotonic instant, even during total
+    silence. Its online flag already accounts for restart and null reports.
+    Polling requires a running application and reconciliation requests.
+    """
+    changes = {}
+    for device in devices:
+        key = device["source"], device["device_id"]
+        is_offline = not device["online"]
+        if is_offline != (key in offline):
+            changes[key] = is_offline
+    return changes
