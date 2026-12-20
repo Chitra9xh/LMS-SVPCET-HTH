@@ -7,9 +7,9 @@ unpowered: turn each wheel by hand and watch which reading changes.
 import math
 import time
 
-LEFT_MOTOR = "PORT_D"
+LEFT_MOTOR = "PORT_B"
 RIGHT_MOTOR = "PORT_C"
-ULTRASONIC = "PORT_2"
+ULTRASONIC = "PORT_1"
 
 # Initial limit. Raise it only after measuring braking distance on the chassis.
 MAX_POWER_PCT = 30
