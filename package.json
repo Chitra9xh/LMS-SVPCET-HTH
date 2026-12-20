@@ -1,0 +1,8 @@
+{
+  "name": "lms-dashboard",
+  "private": true,
+  "scripts": {
+    "start": "python -m flask --app backend.app --no-debug run --host 127.0.0.1 --port 5000 --no-reload",
+    "deploy": "python -m waitress --listen=127.0.0.1:5000 --call backend.app:create_app"
+  }
+}
