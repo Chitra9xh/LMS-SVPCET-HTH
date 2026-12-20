@@ -20,7 +20,7 @@ class DriverTest(unittest.TestCase):
     """The real hardware class against a simulated brickpi3 module."""
 
     def setUp(self):
-        self.board = MagicMock(PORT_C=4, PORT_D=8, PORT_2=2)
+        self.board = MagicMock(PORT_B=2, PORT_C=4, PORT_1=1)
         self.board.MOTOR_STATUS_FLAG.LOW_VOLTAGE_FLOAT = 1
         self.board.get_motor_status.return_value = [0, 0, 0, 0]
         self.module = MagicMock(SensorError=type("SensorError", (Exception,), {}))
@@ -34,10 +34,10 @@ class DriverTest(unittest.TestCase):
 
     def test_starts_stationary_and_bounds_power(self):
         hardware = BrickPiHardware()
-        self.assertEqual(self.powers(), [(12, 0)])
+        self.assertEqual(self.powers(), [(6, 0)])
         hardware.set_power(500, -500)
         limit = motors.MAX_POWER_PCT
-        self.assertEqual(self.powers()[1:], [(8, limit), (4, -limit)])
+        self.assertEqual(self.powers()[1:], [(2, limit), (4, -limit)])
         with self.assertRaises(ValueError):
             hardware.set_power(float("nan"), 0)
 
@@ -59,7 +59,7 @@ class DriverTest(unittest.TestCase):
         self.board.get_motor_status.return_value = [1, 0, 0, 0]
         with self.assertRaises(HardwareError):
             hardware.set_power(10, 10)
-        self.assertEqual(self.powers()[-1], (12, 0))
+        self.assertEqual(self.powers()[-1], (6, 0))
 
     def test_close_releases_board_when_stop_fails(self):
         hardware = BrickPiHardware()
