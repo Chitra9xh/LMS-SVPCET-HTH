@@ -48,6 +48,7 @@ const measurements = {
     { field: "activity", label: "Activity", unit: "g", icon: "activity" },
   ],
   barn: [
+    { field: "thi", label: "THI", unit: "", icon: "sun" },
     { field: "temperature_c", label: "Air temperature", unit: "°C", icon: "temperature" },
     { field: "humidity_pct", label: "Humidity", unit: "%", icon: "drop" },
     { field: "pressure_hpa", label: "Pressure", unit: "hPa", icon: "pressure" },
@@ -83,11 +84,16 @@ const readings = document.querySelector("#readings");
 const sensor = document.querySelector("#sensor");
 const metrics = document.querySelector("#metrics");
 const period = document.querySelector("#period");
-const plot = document.querySelector("#plot");
+const charts = document.querySelector("#charts");
+const herd = document.querySelector("#herd");
+const herdSource = document.querySelector("#herd-source");
+const herdButtons = document.querySelectorAll("#herd-filter button");
+let herdFilter = "all";
 const roverPanel = document.querySelector("#rover-panel");
 const roverPicker = document.querySelector("#rover-picker");
 const number = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 6 });
 const historyLimit = 500;
+const alertLimit = 100;
 const alertPanel = document.querySelector("#alerts-panel");
 const alertDevice = document.querySelector("#alert-device");
 const alertButtons = document.querySelectorAll("#alert-states button");
@@ -111,11 +117,10 @@ let selectedDevice;
 let roverDevice = null;
 let roverReport = null;
 let roverFailed = false;
-let metric;
+let historyLimited = false;
 let historyKey;
 let series = null;
 let historyFailed = false;
-let inspectedTime = null;
 let source = "all";
 let stale = false;
 
@@ -146,8 +151,14 @@ function deviceRow(device) {
   return row;
 }
 
+function setTitle(title) {
+  dashboard.querySelector("h1").textContent = title || "";
+  document.title = title ? title + " · Livestock Monitor" : "Livestock Monitoring System";
+}
+
 function render() {
-  const current = [...links].find(link => link.hash === location.hash) || links[0];
+  const [route, deviceId, animalId] = location.hash.split("/");
+  const current = [...links].find(link => link.hash === route) || links[0];
   const view = current.hash.slice(1);
   for (const link of links) {
     if (link === current) link.setAttribute("aria-current", "page");
@@ -156,14 +167,14 @@ function render() {
 
   landing.hidden = view !== "home";
   dashboard.hidden = !landing.hidden;
-  const title = pageTitles[view];
-  dashboard.querySelector("h1").textContent = title || "";
-  document.title = title ? title + " · Livestock Monitor" : "Livestock Monitoring System";
+  setTitle(pageTitles[view]);
   summary.hidden = view !== "overview";
   alertPanel.hidden = view !== "alerts";
-  registry.hidden = dashboard.hidden || !alertPanel.hidden;
-  warning.hidden = !stale || registry.hidden;
-  renderReadings(types[view]);
+  herd.hidden = view !== "livestock" || Boolean(deviceId);
+  document.querySelector("#back-herd").hidden = view !== "livestock" || !deviceId;
+  registry.hidden = view !== "overview" && view !== "rover";
+  warning.hidden = !stale || dashboard.hidden || !alertPanel.hidden;
+  renderReadings(herd.hidden ? types[view] : null, deviceId, animalId);
   renderRover(view === "rover");
   renderAlerts();
   if (registry.hidden) return;
@@ -239,6 +250,14 @@ function validDevice(device) {
 }
 
 function measurement(row, field) {
+  if (field === "thi") {
+    // Display only. Warning state and cooling hysteresis belong to the server.
+    const t = measurement(row, "temperature_c");
+    const rh = measurement(row, "humidity_pct");
+    if (t === null || rh === null) return null;
+    const thi = 1.8 * t + 32 - (0.55 - 0.0055 * rh) * (1.8 * t - 26);
+    return Number.isFinite(thi) ? thi : null;
+  }
   const value = row?.[field];
   if (!Number.isFinite(value)) return null;
   if (field === "heart_rate_bpm" || field === "spo2_pct") {
@@ -251,20 +270,201 @@ function measurement(row, field) {
   return value;
 }
 
+function latestFor(device) {
+  return latest.find(row => matchesDevice(row, device));
+}
+
+function alertMatches(item, device, animal) {
+  return matchesDevice(item, device) && (item.animal_id === null || item.animal_id === animal);
+}
+
+function deviceLink(device, animal) {
+  if (device.kind === "barn") return "#environment/" + device.device_id;
+  if (device.kind === "band" && animal) return "#livestock/" + device.device_id + "/" + animal;
+}
+
+// An old alert must never link to a different animal wearing the same band.
+function alertLink(item) {
+  const device = devices?.find(d => matchesDevice(item, d));
+  if (!device) return;
+  const animal = latestFor(device)?.animal_id;
+  if (item.animal_id && item.animal_id !== animal) return;
+  return deviceLink(device, animal);
+}
+
+function showAnimal(card, device, row, alerts) {
+  const animal = row?.animal_id;
+  showIdentity(card, device);
+  card.querySelector("h3").textContent = animal || "No animal ID";
+  card.querySelector("small").textContent = device.device_id;
+  const link = deviceLink(device, animal);
+  if (link) card.href = link;
+  else card.removeAttribute("href");
+  const vitals = card.querySelector(".vitals");
+  for (const item of measurements.band) {
+    let cell = vitals.querySelector("." + item.field);
+    if (!cell) {
+      cell = document.createElement("span");
+      cell.className = item.field;
+      cell.title = item.label;
+      cell.setAttribute("role", "img");
+      const icon = svgElement("svg", { "aria-hidden": true });
+      icon.append(svgElement("use", { href: "#" + item.icon }));
+      cell.append(icon, document.createElement("b"));
+      vitals.append(cell);
+    }
+    const value = measurement(row, item.field);
+    const label = value === null ? "—" : number.format(value) + " " + item.unit;
+    cell.querySelector("b").textContent = label;
+    cell.setAttribute("aria-label", item.label + " " + (value === null ? "unavailable" : label));
+  }
+  const flag = card.querySelector(".flag");
+  const partial = activeAlerts?.length === alertLimit;
+  if (alerts?.length) {
+    const suffix = alerts.length === 1 && !partial ? " alert" : " alerts";
+    flag.textContent = alerts.length + (partial ? "+" : "") + suffix;
+  } else {
+    flag.textContent = !alerts || partial ? "Alerts unknown" : "No active alerts";
+  }
+  if (!device.online || stale) flag.textContent += " · Last known";
+  card.classList.toggle("flagged", Boolean(alerts?.length));
+}
+
+function showBarnSummary(barns) {
+  const station = barns.length === 1 ? barns[0] : null;
+  const row = station?.online && !stale ? latestFor(station) : null;
+  const thi = measurement(row, "thi");
+  const air = measurement(row, "temperature_c");
+  const humidity = measurement(row, "humidity_pct");
+  const heat = station && heatStatus(station);
+  const risk = document.querySelector("#barn-risk");
+  const info = !devices || stale ? "Unavailable" : !barns.length ? "No stations" :
+    !station ? "Select a station" : !station.online ? "Offline" : "Unavailable";
+  document.querySelector("#barn-thi").textContent = thi === null ? "—" : thi.toFixed(1);
+  document.querySelector("#barn-air").textContent = air === null ? "—" : number.format(air) + " °C";
+  risk.textContent = thi === null ? info : heat;
+  risk.classList.toggle("hot", heat === "Heat warning" && thi !== null);
+  document.querySelector("#barn-humidity").textContent = humidity === null ? info : number.format(humidity) + "% humidity";
+  for (const link of herd.querySelectorAll("#herd-stats a")) {
+    link.href = station ? deviceLink(station) : "#environment";
+    if (station) {
+      link.querySelector("small").textContent += station.source === "hardware" ? " · Hardware" : " · Simulation";
+    }
+  }
+}
+
+function renderHerd() {
+  const bands = devices?.filter(d => d.kind === "band") || [];
+  const known = devices && !stale;
+  const alerts = !stale && !alertFailed ? activeAlerts : null;
+  const animals = new Set();
+  const cards = document.querySelector("#animals");
+  let count = 0;
+  let attention = 0;
+  for (const device of bands) {
+    const row = latestFor(device);
+    if (row?.animal_id) animals.add(device.source + "/" + row.animal_id);
+    const issues = alerts?.filter(a => alertMatches(a, device, row?.animal_id));
+    if (issues?.length) attention++;
+    if (herdSource.value !== "all" && device.source !== herdSource.value) continue;
+    if (herdFilter === "attention" && !issues?.length) continue;
+    if (herdFilter === "offline" && (stale || device.online)) continue;
+    // Retain each link (and keyboard focus) across two-second updates.
+    const key = "card-" + device.device_id;
+    let card = document.getElementById(key);
+    if (!card) {
+      card = document.querySelector("#animal-card").content.firstElementChild.cloneNode(true);
+      card.id = key;
+    }
+    if (cards.children[count] !== card) cards.insertBefore(card, cards.children[count] || null);
+    showAnimal(card, device, row, issues);
+    count++;
+  }
+  while (cards.children.length > count) cards.lastElementChild.remove();
+  document.querySelector("#animal-count").textContent = known ? animals.size : "—";
+  document.querySelector("#band-count").textContent = known ?
+    bands.filter(d => d.online).length + " of " + bands.length + " bands online" : "Status unknown";
+  const partial = alerts?.length === alertLimit;
+  document.querySelector("#attention-count").textContent = !alerts || (partial && !attention)
+    ? "—" : attention + (partial ? "+" : "");
+  showBarnSummary(devices?.filter(d => d.kind === "barn") || []);
+  const empty = document.querySelector("#herd-empty");
+  empty.hidden = count > 0;
+  empty.textContent = stale ? "Device status unavailable." : !devices ? "Loading animals…" :
+    !bands.length ? "Animals will appear after their first band report." :
+    herdFilter === "attention" && !alerts ? "Alert status unavailable." :
+    herdFilter === "attention" && partial ? "No matches in the latest 100 alerts." : "No matching bands.";
+  renderOpenAlerts(document.querySelector("#open-alerts"), alerts);
+}
+
+function renderOpenAlerts(container, items) {
+  const rows = (items || []).slice(0, 5).map(item => {
+    const link = document.createElement("a");
+    const destination = container.id === "open-alerts" && alertLink(item);
+    link.href = destination || "#alerts/" + item.device_id;
+    link.dataset.key = item.id;
+    const title = document.createElement("b");
+    title.textContent = alertTypes[item.kind]?.[0] || item.kind;
+    const detail = document.createElement("small");
+    detail.textContent = (item.animal_id || item.device_id) + " · " + clock.format(new Date(item.opened_at));
+    const badge = document.createElement("span");
+    badge.className = "source";
+    link.append(title, badge, detail);
+    showSource(link, item);
+    if (item.kind === "heat_stress") {
+      const description = document.createElement("p");
+      description.textContent = item.message;
+      link.append(description);
+    }
+    return link;
+  });
+  const partial = activeAlerts?.length === alertLimit;
+  if (!rows.length || items.length > rows.length || partial) {
+    const note = document.createElement("p");
+    note.textContent = alertFailed || stale ? "Alerts unavailable. Retrying…" : !items ? "Loading alerts…" :
+      partial ? "Only the latest 100 active alerts were checked." :
+      !rows.length ? "No open alerts." : "Showing the five most recent alerts.";
+    rows.push(note);
+  }
+  replaceList(container, rows);
+}
+
+function replaceList(container, rows) {
+  if (rows.length === container.childNodes.length &&
+      rows.every((row, i) => row.isEqualNode(container.childNodes[i]))) return;
+  const focused = container.contains(document.activeElement) && document.activeElement.dataset.key;
+  container.replaceChildren(...rows);
+  if (focused) {
+    const match = [...container.querySelectorAll("[data-key]")].find(link => link.dataset.key === focused);
+    match?.focus({ preventScroll: true });
+  }
+}
+
 function buildMetrics(fields) {
-  metric = fields[0];
   metrics.replaceChildren();
+  charts.replaceChildren();
   for (const item of fields) {
     const button = document.querySelector("#metric").content.firstElementChild.cloneNode(true);
     button.value = item.field;
     button.querySelector("use").setAttribute("href", "#" + item.icon);
     button.querySelector(".name").textContent = item.label;
     button.querySelector("small").textContent = item.unit;
+    const figure = document.querySelector("#chart").content.firstElementChild.cloneNode(true);
+    figure.dataset.icon = item.icon;
+    const heading = figure.querySelector("h3");
+    heading.id = "trend-" + item.field;
+    heading.textContent = item.label + (item.unit ? " (" + item.unit + ")" : "");
+    const plot = figure.querySelector(".plot");
+    plot.setAttribute("aria-labelledby", heading.id + " chart-info");
+    figure.querySelector("output").id = "sample-" + item.field;
+    plot.setAttribute("aria-describedby", "sample-" + item.field);
+    button.setAttribute("aria-controls", heading.id);
     button.addEventListener("click", () => {
-      metric = item;
-      renderHistory();
+      heading.focus({ preventScroll: true });
+      heading.scrollIntoView({ block: "start" });
     });
     metrics.append(button);
+    charts.append(figure);
   }
 }
 
@@ -276,41 +476,57 @@ function updatePicker(picker, group) {
   if (group.some(d => d.device_id === previous)) picker.value = previous;
 }
 
-function renderReadings(type) {
+function renderReadings(type, deviceId, animalId) {
   const fields = measurements[type?.kind];
+  const band = type?.kind === "band";
   const group = fields && devices?.filter(device => device.kind === type.kind);
-  readings.hidden = !group?.length;
+  if (group && !band) updatePicker(sensor, group);
+  selectedDevice = group?.find(d => d.device_id === (deviceId || sensor.value));
+  const row = selectedDevice && latestFor(selectedDevice);
+  readings.hidden = !selectedDevice || (band && (!animalId || row?.animal_id !== animalId));
+  const empty = document.querySelector("#readings-empty");
+  empty.hidden = !fields || !readings.hidden;
   if (readings.hidden) {
     selectedDevice = null;
     historyKey = null;
     series = null;
+    if (!empty.hidden) empty.textContent = stale ? "Device information unavailable." : !devices ? "Loading…" :
+      band ? "This animal and band pairing is no longer available. Choose a current entry in Herd." :
+      deviceId ? "Station unavailable. Choose Barn to see available stations." : "Waiting for the first barn report.";
     return;
   }
 
-  updatePicker(sensor, group);
-  if (!fields.includes(metric)) buildMetrics(fields);
-  selectedDevice = group[sensor.selectedIndex];
+  if (band) setTitle(animalId);
+  sensor.hidden = band;
+  if (!band) sensor.value = selectedDevice.device_id;
+  const identifier = document.querySelector("#band-id");
+  identifier.hidden = !band;
+  identifier.textContent = selectedDevice.device_id;
+  const signal = document.querySelector("#signal-quality");
+  signal.hidden = !band;
+  if (band) signal.textContent = "Pulse signal · " + (row.signal_quality || "unavailable");
   showIdentity(readings, selectedDevice);
-  const row = latest.find(item => matchesDevice(item, selectedDevice));
-  const animal = document.querySelector("#animal");
-  animal.hidden = type.kind !== "band" || !row;
-  if (!animal.hidden) animal.textContent = "Animal · " + (row.animal_id || "Unavailable");
   const prefix = stale || !selectedDevice.online ? "Last known" : "Received";
   document.querySelector("#received").textContent = row
     ? prefix + " · " + lastSeen.format(new Date(row.received_at)) : "No reading available";
+  document.querySelector("#device-alert-link").href = "#alerts/" + selectedDevice.device_id;
+  document.querySelector("#reading-note").textContent = band
+    ? "These signals are experimental. Consult a veterinarian about signs of illness."
+    : "The temperature-humidity index (THI) needs both readings from the same report. A heat warning can stay open while the barn cools or readings are missing.";
 
+  if (metrics.firstElementChild?.value !== fields[0].field) buildMetrics(fields);
   for (const button of metrics.children) {
     const value = measurement(row, button.value);
     const display = button.querySelector("strong");
-    display.textContent = value === null ? "Unavailable" : number.format(value);
+    display.textContent = value === null ? "Unavailable" : button.value === "thi" ? value.toFixed(1) : number.format(value);
     display.classList.toggle("missing", value === null);
     button.querySelector("small").hidden = value === null;
   }
 
-  const key = sensor.value + "/" + period.value;
+  const key = [selectedDevice.source, selectedDevice.device_id, animalId, period.value].join("/");
   if (historyKey !== key) {
     series = null;
-    inspectedTime = null;
+    for (const plot of charts.querySelectorAll(".plot")) delete plot.dataset.time;
     historyFailed = false;
     historyKey = key;
     renderHistory();
@@ -320,30 +536,33 @@ function renderReadings(type) {
 }
 
 function renderHistory() {
-  for (const button of metrics.children) {
-    button.setAttribute("aria-pressed", button.value === metric.field);
-  }
-  document.querySelector("#chart-title").textContent = metric.label + " history (" + metric.unit + ")";
   const origin = readings.querySelector(".source").textContent;
-  const info = [sensor.value, origin];
-  if (series?.length) {
-    const count = series.length;
-    info.push((count === historyLimit ? "Latest " : "") + count + (count === 1 ? " report" : " reports"));
-  }
+  const info = [selectedDevice.device_id, origin];
+  if (series?.length) info.push(series.length + (series.length === 1 ? " report" : " reports"));
+  if (series && historyLimited) info.push("Latest " + historyLimit + " device reports checked");
   document.querySelector("#chart-info").textContent = info.join(" · ");
 
   const note = document.querySelector("#chart-message");
-  let text = "";
-  if (historyFailed || (stale && !series)) text = "History unavailable. Retrying automatically.";
-  else if (!series) text = "Loading history…";
-  else if (!series.length) text = "No reports in this time window.";
-  else if (series.every(row => measurement(row, metric.field) === null)) {
-    text = "No valid measurements for this time window.";
-  }
-  note.hidden = !text;
-  note.textContent = text;
-  plot.parentElement.hidden = Boolean(text);
-  if (!text) drawHistory();
+  note.hidden = Boolean(series?.length);
+  if (historyFailed || (stale && !series)) note.textContent = "History unavailable. Retrying automatically.";
+  else if (!series) note.textContent = "Loading history…";
+  else if (!series.length) note.textContent = historyLimited ? "No matches in the latest device reports." : "No matching reports in this time window.";
+  charts.hidden = !series?.length;
+  for (const button of metrics.children) button.disabled = charts.hidden;
+  drawCharts();
+}
+
+function drawCharts() {
+  if (readings.hidden || charts.hidden || !series?.length) return;
+  measurements[selectedDevice.kind].forEach((item, index) => {
+    const figure = charts.children[index];
+    const plot = figure.querySelector(".plot");
+    const missing = series.every(row => measurement(row, item.field) === null);
+    figure.querySelector("p").hidden = !missing;
+    plot.toggleAttribute("hidden", missing);
+    figure.querySelector("figcaption").hidden = missing;
+    if (!missing) drawHistory(plot, item);
+  });
 }
 
 function matchesDevice(row, device) {
@@ -467,6 +686,7 @@ function validReading(row) {
 
 async function loadHistory(key) {
   const device = selectedDevice;
+  const animal = latestFor(device)?.animal_id;
   // The API excludes the end timestamp. Include the current millisecond.
   const end = Date.now() + 1;
   const params = new URLSearchParams({
@@ -481,7 +701,18 @@ async function loadHistory(key) {
     if (!Array.isArray(items) || !items.every(row => validReading(row) && matchesDevice(row, device))) {
       throw new Error("Invalid history");
     }
-    series = items.reverse();
+    historyLimited = items.length === historyLimit;
+    // Keep gaps across band reassignments, even if a previous wearer returns.
+    series = [];
+    let gap = false;
+    for (const row of items.reverse()) {
+      if (device.kind === "band" && row.animal_id !== animal) {
+        gap = true;
+        continue;
+      }
+      series.push({ ...row, breakBefore: gap });
+      gap = false;
+    }
     historyFailed = false;
   } catch {
     if (key !== historyKey) return;
@@ -499,7 +730,13 @@ function eventRow(item) {
   row.querySelector("h3").textContent = title;
   row.querySelector(".status").textContent = item.state === "active" ? "Active" : "Resolved";
   showSource(row, item);
-  row.querySelector(".identity").textContent = [item.device_id, item.animal_id].filter(Boolean).join(" · ");
+  const identity = row.querySelector(".identity");
+  identity.textContent = [item.animal_id, item.device_id].filter(Boolean).join(" · ");
+  const href = alertLink(item);
+  if (href) {
+    identity.href = href;
+    identity.dataset.key = item.id;
+  }
   row.querySelector("p").textContent = item.message;
   for (const [label, stamp] of [["Opened", item.opened_at], ["Resolved", item.resolved_at]]) {
     if (!stamp) continue;
@@ -511,27 +748,28 @@ function eventRow(item) {
   return row;
 }
 
+function heatStatus(device) {
+  if (stale || alertFailed || !activeAlerts) return "Risk unknown";
+  if (activeAlerts.some(a => matchesDevice(a, device) && a.kind === "heat_stress")) return "Heat warning";
+  return activeAlerts.length < alertLimit ? "No warning" : "Risk unknown";
+}
+
 function barnCondition(device) {
   const card = document.querySelector("#condition").content.firstElementChild.cloneNode(true);
-  const row = latest.find(item => matchesDevice(item, device));
-  const t = measurement(row, "temperature_c");
-  const rh = measurement(row, "humidity_pct");
-  const available = !stale && device.online && t !== null && rh !== null;
-  const heat = activeAlerts?.some(a => matchesDevice(a, device) && a.kind === "heat_stress");
+  const row = latestFor(device);
+  const thi = measurement(row, "thi");
   showSource(card, device);
-  card.querySelector("b").textContent = device.device_id;
-  const value = card.querySelector("strong");
+  const link = card.querySelector(".identity");
+  link.textContent = device.device_id;
+  link.dataset.key = device.device_id;
+  link.href = deviceLink(device);
+  const available = !stale && device.online && thi !== null;
+  card.querySelector("strong").textContent = "THI " + (available ? thi.toFixed(1) : "—");
   const label = card.querySelector(".heat span");
-  value.textContent = "THI —";
-  label.textContent = stale ? "Stale" : device.online ? "Unavailable" : "Offline";
+  label.textContent = stale ? "Stale" : !device.online ? "Offline" : !available ? "Unavailable" : heatStatus(device);
+  card.classList.toggle("hot", label.textContent === "Heat warning");
   if (available) {
-    // Display only. Risk and hysteresis decisions come from the server.
-    const thi = 1.8 * t + 32 - (0.55 - 0.0055 * rh) * (1.8 * t - 26);
-    if (Number.isFinite(thi)) value.textContent = "THI " + thi.toFixed(1);
-    const known = Number.isFinite(thi) && activeAlerts && !alertFailed && (heat || activeAlerts.length < 100);
-    label.textContent = known ? (heat ? "Heat warning" : "No warning") : "Risk unknown";
-    card.classList.toggle("hot", Boolean(known && heat));
-    card.querySelector("p").textContent = number.format(t) + " °C  ·  " + number.format(rh) + "% humidity";
+    card.querySelector("p").textContent = number.format(row.temperature_c) + " °C  ·  " + number.format(row.humidity_pct) + "% humidity";
   }
   if (row) {
     const time = card.querySelector("time");
@@ -544,34 +782,52 @@ function barnCondition(device) {
 function renderAlerts() {
   const failed = alertFailed || stale;
   const badge = document.querySelector("#alert-count");
-  const total = activeAlerts?.length === 100 ? "100+" : activeAlerts?.length;
+  const total = activeAlerts?.length === alertLimit ? "100+" : activeAlerts?.length;
   badge.hidden = !failed && !activeAlerts?.length;
   badge.textContent = failed ? "!" : total ?? "";
   badge.title = failed ? "Alerts unavailable" : "Active alerts";
   if (!landing.hidden) renderLanding(failed ? null : total);
   updated.hidden = !alertPanel.hidden && failed;
+  if (!herd.hidden) renderHerd();
+  if (!readings.hidden) {
+    const animal = latestFor(selectedDevice)?.animal_id;
+    const items = failed ? null : activeAlerts?.filter(a => alertMatches(a, selectedDevice, animal));
+    renderOpenAlerts(document.querySelector("#device-alerts"), items);
+    if (selectedDevice.kind === "barn") {
+      const thi = metrics.firstElementChild;
+      const risk = stale || !selectedDevice.online ? "Last known" : heatStatus(selectedDevice);
+      thi.querySelector("small").textContent = risk;
+      thi.classList.toggle("hot", risk === "Heat warning");
+    }
+  }
   if (alertPanel.hidden) return;
   updatePicker(alertDevice, [{ device_id: "" }, ...(devices || [])]);
+  const requested = location.hash.split("/")[1] || "";
+  alertDevice.value = requested;
+  const unknown = Boolean(requested && !alertDevice.value);
+  alertDevice.disabled = !devices;
   for (const button of alertButtons) button.setAttribute("aria-pressed", button.value === alertState);
-  const items = alertState === "active" && !alertDevice.value ? activeAlerts : filteredAlerts;
+  const allActive = alertState === "active" && !alertDevice.value;
+  const items = unknown ? null : allActive ? activeAlerts : filteredAlerts;
   const problem = document.querySelector("#alert-warning");
   problem.hidden = !failed;
   problem.textContent = items
     ? "Alert refresh failed. Showing last known alerts. Retrying automatically."
     : "Alerts unavailable. Retrying automatically.";
-  document.querySelector("#events").replaceChildren(...(items || []).map(eventRow));
-  document.querySelector("#alert-limit").hidden = items?.length !== 100;
+  document.querySelector("#event-count").textContent = items?.length ?? "—";
+  replaceList(document.querySelector("#events"), (items || []).map(eventRow));
+  document.querySelector("#alert-limit").hidden = items?.length !== alertLimit;
   const empty = document.querySelector("#alert-empty");
   empty.hidden = Boolean(items?.length) || failed;
-  empty.querySelector("h3").textContent = items ? "No " + alertState + " alerts" : "Loading alerts…";
+  empty.querySelector("h3").textContent = unknown && devices ? "Device unavailable" : items ? "No " + alertState + " alerts" : "Loading alerts…";
   const barns = devices?.filter(d => d.kind === "barn") || [];
   const conditions = document.querySelector("#conditions");
-  conditions.replaceChildren(...barns.map(barnCondition));
+  replaceList(conditions, barns.map(barnCondition));
   if (!barns.length) conditions.textContent = stale ? "Unavailable" : devices ? "No barn reports yet" : "Loading…";
 }
 
 async function fetchAlerts(state, deviceId = "") {
-  const params = new URLSearchParams({ state, limit: 100 });
+  const params = new URLSearchParams({ state, limit: alertLimit });
   if (deviceId) params.set("device_id", deviceId);
   const { items } = await getJSON("/api/alerts?" + params);
   if (!Array.isArray(items) || !items.every(a => a && a.state === state &&
@@ -656,6 +912,7 @@ document.querySelector(".skip").addEventListener("click", event => {
 window.addEventListener("hashchange", () => {
   closeMenu();
   source = "all";
+  alertState = "active";
   filteredAlerts = null;
   changeSelection();
   content.focus({ preventScroll: true });
@@ -665,7 +922,18 @@ function changeAlertFilter() {
   filteredAlerts = null;
   changeSelection();
 }
-alertDevice.addEventListener("change", changeAlertFilter);
+alertDevice.addEventListener("change", () => {
+  history.replaceState(null, "", alertDevice.value ? "#alerts/" + alertDevice.value : "#alerts");
+  changeAlertFilter();
+});
+herdSource.addEventListener("change", renderHerd);
+for (const button of herdButtons) {
+  button.addEventListener("click", () => {
+    herdFilter = button.value;
+    for (const option of herdButtons) option.setAttribute("aria-pressed", option === button);
+    renderHerd();
+  });
+}
 for (const button of alertButtons) {
   button.addEventListener("click", () => {
     alertState = button.value;
@@ -678,7 +946,10 @@ for (const filter of filters) {
     renderRegistry(types[location.hash.slice(1)]);
   });
 }
-sensor.addEventListener("change", changeSelection);
+sensor.addEventListener("change", () => {
+  history.replaceState(null, "", "#environment/" + sensor.value);
+  changeSelection();
+});
 roverPicker.addEventListener("change", changeSelection);
 period.addEventListener("change", changeSelection);
 refresh.addEventListener("click", () => poll());
@@ -690,11 +961,13 @@ function svgElement(name, attributes, text) {
   return element;
 }
 
-function drawHistory() {
-  if (readings.hidden || plot.parentElement.hidden || !plot.clientWidth) return;
+function drawHistory(plot, metric) {
+  if (!plot.clientWidth) return;
+  const figure = plot.parentElement;
   const points = series.map(row => ({
     time: Date.parse(row.received_at),
     animal: row.animal_id,
+    breakBefore: row.breakBefore,
     value: measurement(row, metric.field),
   }));
   const values = points.map(p => p.value).filter(value => value !== null);
@@ -738,7 +1011,7 @@ function drawHistory() {
     const point = points[i];
     if (point.value === null) continue;
     segment.push([x(point.time), y(point.value)]);
-    if (points[i + 1]?.value != null && point.animal === points[i + 1].animal) continue;
+    if (points[i + 1]?.value != null && !points[i + 1].breakBefore) continue;
     const line = "M" + segment.join("L");
     const area = line + "V" + bottom + "H" + segment[0][0] + "Z";
     chart.append(svgElement("path", { d: area, class: "area" }), svgElement("path", { d: line + "h0" }));
@@ -749,23 +1022,26 @@ function drawHistory() {
   chart.append(guide, marker);
   plot.replaceChildren(chart);
 
-  const coverage = document.querySelector("#coverage");
+  const coverage = figure.querySelector(".coverage");
   coverage.textContent = lastSeen.formatRange(start, end);
   if (values.length < points.length) coverage.textContent += " · " + (points.length - values.length) + " unavailable";
 
+  const inspectedTime = Number(plot.dataset.time);
   let index = points.findIndex(point => point.time === inspectedTime);
   function inspect(i) {
     index = i < 0 ? points.length - 1 : i;
     const point = points[index];
-    inspectedTime = i < 0 ? null : point.time;
+    if (i < 0) delete plot.dataset.time;
+    else plot.dataset.time = point.time;
     const position = x(point.time);
     guide.setAttribute("x1", position);
     guide.setAttribute("x2", position);
     marker.setAttribute("cx", position);
     marker.setAttribute("visibility", point.value === null ? "hidden" : "visible");
     if (point.value !== null) marker.setAttribute("cy", y(point.value));
-    const value = point.value === null ? "Unavailable" : number.format(point.value) + " " + metric.unit;
-    document.querySelector("#sample").textContent =
+    const value = point.value === null ? "Unavailable" : metric.field === "thi"
+      ? point.value.toFixed(1) : number.format(point.value) + " " + metric.unit;
+    figure.querySelector("output").textContent =
       [point.animal, timeLabel.format(point.time), value].filter(Boolean).join(" · ");
   }
   inspect(index);
@@ -782,7 +1058,7 @@ function drawHistory() {
   };
 }
 
-new ResizeObserver(drawHistory).observe(plot);
+new ResizeObserver(drawCharts).observe(charts);
 render();
 poll();
 setInterval(() => poll(), 2000);

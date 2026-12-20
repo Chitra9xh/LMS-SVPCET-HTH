@@ -204,6 +204,7 @@
     </div>
 
     <div id="dashboard" class="wrap" hidden>
+    <a id="back-herd" class="text-link" href="#livestock" hidden><svg aria-hidden="true"><use href="#next"/></svg>Back to herd</a>
     <div class="heading">
       <h1>Farm overview</h1>
       <div id="actions">
@@ -313,42 +314,87 @@
       </a>
     </section>
 
-    <section id="readings" aria-label="Sensor readings" hidden>
-      <div class="panel">
-        <div class="device-info">
-          <select id="sensor" aria-label="Device"></select>
-          <span class="source"></span>
-          <span class="status"></span>
-          <span id="animal"></span>
-          <span id="received"></span>
+    <section id="herd" hidden aria-label="Herd overview">
+      <div id="herd-stats">
+        <div class="panel">
+          <span>Animals</span><strong id="animal-count">—</strong><small id="band-count"></small>
         </div>
-        <div id="metrics" role="group" aria-label="Select a measurement for history"></div>
+        <div class="panel">
+          <span>Need attention</span><strong id="attention-count">—</strong><small>Bands with active alerts</small>
+        </div>
+        <a class="panel" href="#environment">
+          <span>Barn THI</span><strong id="barn-thi">—</strong><small id="barn-risk"></small>
+        </a>
+        <a class="panel" href="#environment">
+          <span>Barn air</span><strong id="barn-air">—</strong><small id="barn-humidity"></small>
+        </a>
       </div>
-
-      <section class="panel history" aria-labelledby="chart-title">
-        <div class="toolbar">
-          <div>
-            <h2 id="chart-title"></h2>
-            <p id="chart-info"></p>
+      <div class="split">
+        <section class="panel" aria-labelledby="animals-title">
+          <div class="toolbar">
+            <h2 id="animals-title">Animals</h2>
+            <select id="herd-source" aria-label="Filter bands by source">
+              <option value="all">All sources</option>
+              <option value="hardware">Hardware</option>
+              <option value="simulation">Simulation</option>
+            </select>
+            <div id="herd-filter" role="group" aria-label="Filter bands by status">
+              <button value="all" aria-pressed="true">All</button>
+              <button value="attention" aria-pressed="false">Attention</button>
+              <button value="offline" aria-pressed="false">Offline</button>
+            </div>
           </div>
-          <select id="period" aria-label="History window">
-            <option value="5">Last 5 minutes</option>
-            <option value="15" selected>Last 15 minutes</option>
-            <option value="60">Last hour</option>
-            <option value="360">Last 6 hours</option>
-            <option value="1440">Last 24 hours</option>
-          </select>
-        </div>
-        <p id="chart-message" role="status">Loading history…</p>
-        <figure hidden>
-          <svg id="plot" tabindex="0" role="img" aria-labelledby="chart-title chart-info"
-               aria-describedby="coverage sample" aria-keyshortcuts="ArrowLeft ArrowRight"></svg>
-          <figcaption>
-            <span id="coverage"></span>
-            <output id="sample" aria-live="off"></output>
-          </figcaption>
-        </figure>
-      </section>
+          <div id="animals"></div>
+          <p id="herd-empty" class="empty" role="status"></p>
+        </section>
+        <aside class="panel" aria-labelledby="open-title">
+          <div class="toolbar">
+            <h2 id="open-title">Open alerts</h2>
+            <a class="text-link" href="#alerts">All alerts <svg aria-hidden="true"><use href="#next"/></svg></a>
+          </div>
+          <div id="open-alerts"></div>
+        </aside>
+      </div>
+    </section>
+
+    <p id="readings-empty" class="panel empty" role="status" hidden></p>
+    <section id="readings" aria-label="Sensor readings" hidden>
+      <div class="device-info">
+        <select id="sensor" aria-label="Barn station"></select>
+        <b id="band-id"></b>
+        <span class="source"></span>
+        <span class="status"></span>
+        <span id="signal-quality"></span>
+        <span id="received"></span>
+      </div>
+      <div id="metrics" role="group" aria-label="Jump to measurement history"></div>
+      <div class="split">
+        <section class="panel history" aria-labelledby="history-title">
+          <div class="toolbar">
+            <div>
+              <h2 id="history-title">History</h2>
+              <p id="chart-info"></p>
+            </div>
+            <select id="period" aria-label="History window">
+              <option value="5">Last 5 minutes</option>
+              <option value="15" selected>Last 15 minutes</option>
+              <option value="60">Last hour</option>
+              <option value="360">Last 6 hours</option>
+              <option value="1440">Last 24 hours</option>
+            </select>
+          </div>
+          <p id="chart-message" role="status">Loading history…</p>
+          <div id="charts"></div>
+        </section>
+        <aside class="panel" aria-labelledby="device-alert-title">
+          <div class="toolbar">
+            <h2 id="device-alert-title">Open alerts</h2>
+            <a id="device-alert-link" class="text-link">View log <svg aria-hidden="true"><use href="#next"/></svg></a>
+          </div>
+          <div id="device-alerts"></div>
+          <p id="reading-note" class="alert-note"></p>
+        </aside>
+      </div>
     </section>
 
     <section id="rover-panel" aria-label="Rover monitoring" hidden>
@@ -432,9 +478,10 @@
       </div>
     </section>
 
-    <section id="alerts-panel" aria-label="Alerts and barn conditions" hidden>
+    <section id="alerts-panel" class="split" aria-label="Alerts and barn conditions" hidden>
       <div class="panel">
         <div class="toolbar">
+          <h2>Alert log <span id="event-count"></span></h2>
           <div id="alert-states" role="group" aria-label="Alert state">
             <button value="active" aria-pressed="true">Active</button>
             <button value="resolved" aria-pressed="false">Resolved</button>
@@ -461,12 +508,31 @@
     <noscript>Enable JavaScript to navigate the dashboard and load device status.</noscript>
   </main>
 
+  <template id="animal-card">
+    <a class="animal-card">
+      <div><h3></h3><span class="status"></span></div>
+      <div><small></small><span class="source"></span></div>
+      <div class="vitals"></div>
+      <span class="flag"></span>
+    </a>
+  </template>
+  <template id="chart">
+    <figure>
+      <h3 tabindex="-1"></h3>
+      <p hidden>No valid measurements in this window.</p>
+      <svg class="plot" tabindex="0" role="img" aria-keyshortcuts="ArrowLeft ArrowRight"></svg>
+      <figcaption>
+        <span class="coverage"></span>
+        <output aria-live="off"></output>
+      </figcaption>
+    </figure>
+  </template>
   <template id="event">
     <article class="event">
       <svg aria-hidden="true"><use/></svg>
       <div>
         <div class="event-title"><h3></h3><span class="status"></span></div>
-        <div class="event-subject"><span class="source"></span><span class="identity"></span></div>
+        <div class="event-subject"><span class="source"></span><a class="identity"></a></div>
         <p></p>
         <div class="event-times"></div>
       </div>
@@ -474,14 +540,14 @@
   </template>
   <template id="condition">
     <div class="condition">
-      <div class="event-subject"><b></b><span class="source"></span></div>
+      <div class="event-subject"><a class="identity"></a><span class="source"></span></div>
       <div class="heat"><strong></strong><span></span></div>
       <p></p>
       <time></time>
     </div>
   </template>
   <template id="metric">
-    <button>
+    <button class="panel">
       <span><svg><use/></svg><span class="name"></span></span>
       <strong></strong> <small></small>
     </button>
